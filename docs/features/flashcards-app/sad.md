@@ -47,7 +47,35 @@ and shippable.
 
 ## 2. Constraints
 
-<!-- pending Socratic walk -->
+Greenfield repo — §2 records only what is **already fixed** by the spec. The technology stack itself
+is an open decision, deliberately deferred to §4 (Solution strategy) where it is gated by ADRs.
+
+**Technical.**
+- Target platforms: **iOS + Android** — fixed by spec §1 (committed cross-platform approach).
+- **Offline-first**: 100% of create / edit / review must work with no network (spec §6 NFR).
+- **Text-only** Cards in MVP — no images / audio / video (spec §3 non-goal).
+- A server-mediated **backend** is required — Sync, accounts, and Set sharing cannot be purely
+  local (spec §6.1).
+- Language / framework / datastore / mobile-delivery (native vs cross-platform): **not yet fixed** —
+  decided in §4. No existing repo conventions to inherit.
+
+**Organisational.**
+- Effort budget: **TBD by PM** (not quoted in spec) — tracked in §11.
+- Deadline: no hard date. KPI targets reference "within 90 days of launch" (spec §7) — soft, not a
+  build deadline.
+- Team composition: TBD.
+
+**Conventions.**
+- Greenfield — **no convention file exists yet.** Naming, ID strategy, and error-handling patterns
+  are established as part of this feature and recorded in §8 (Crosscutting concepts).
+
+**Regulatory / external.**
+- Data classification **confidential** — user-generated study content + account email + auth
+  credentials; a Learner's Sets are private by default (spec §6.1).
+- **Security review required** — new authentication/authorization boundary and cross-account
+  sharing (spec §6.1).
+- Deletion behaviour: a deleted Set/Card stays recoverable for a limited window, then becomes
+  permanent (spec AC-15).
 
 ## 3. Context and scope
 
