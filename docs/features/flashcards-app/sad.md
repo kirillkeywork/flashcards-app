@@ -214,7 +214,45 @@ C4Container
 
 ## 6. Runtime view
 
-<!-- pending Socratic walk -->
+Two seed flows below establish the offline-write and the sync-reconciliation behaviour. The
+`sequences` stage expands coverage to every §5 acceptance criterion.
+
+**Critical flow 1: offline Card creation (local-first write)**
+
+```mermaid
+sequenceDiagram
+    actor Learner
+    participant Mobile as Mobile app
+    participant Local as Local store
+    Learner->>Mobile: creates a double-sided Card
+    Mobile->>Local: saves Card and enqueues a mutation
+    Local-->>Mobile: ok
+    Mobile-->>Learner: confirms the Card was added
+```
+
+**Critical flow 2: sync reconciliation with a whole-Card conflict**
+
+```mermaid
+sequenceDiagram
+    actor Learner
+    participant Mobile as Mobile app
+    participant API as API edge
+    participant Sync as Sync module
+    participant Store as Backend store
+    Mobile->>API: sends queued mutations on reconnect
+    API->>Sync: hands off authenticated mutations
+    Sync->>Store: looks up the current Card version
+    alt no concurrent edit
+        Sync->>Store: applies the mutation as the new version
+    else concurrent edit detected
+        Sync->>Store: keeps the latest-received whole Card as the winner
+        Sync->>Store: stores the losing version as a conflict copy
+    end
+    Store-->>Sync: ok
+    Sync-->>API: reconciled result with any conflict notice
+    API-->>Mobile: updated Cards and conflict notice
+    Mobile-->>Learner: shows synced state; notifies if a conflict was resolved
+```
 
 ## 7. Deployment view
 
