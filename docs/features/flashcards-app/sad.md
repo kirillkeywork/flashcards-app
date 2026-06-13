@@ -151,7 +151,66 @@ Each tactical decision in later sections traces to one of these seeds. Tactical 
 
 ## 5. Building block view
 
-<!-- pending Socratic walk -->
+The backend is a **modular monolith** (ADR-0007) structured with **clean/hexagonal** layering: each
+module isolates `domain` (entities + invariants) from `app` (use cases), `infra` (repositories), and
+`ports` (handlers + DTOs), so the domain stays independent of the database and framework. The mobile
+app mirrors the same idea — `domain` / `app` (sync queue + use cases) / `infra` (local store + API
+client) / `ui`. Two surfaces are declared: the cross-platform mobile app and the backend service.
+
+**Internal decomposition:**
+
+```
+mobile/
+├── domain/      Card, Set, Side entities + invariants (non-blank Side, non-blank Set name)
+├── app/         use cases; offline mutation queue; review session
+├── infra/       local store (on-device DB), backend API client, secure token storage
+└── ui/          screens, Flip animation, library/review/share views
+
+backend/  (modular monolith)
+├── accounts/    domain · app · infra · ports — registration, tokens, Guest→account import
+├── library/     domain · app · infra · ports — Sets, Cards, Sides CRUD + review
+├── sync/        domain · app · infra · ports — mutation intake, reconciliation, conflict copies
+├── sharing/     domain · app · infra · ports — share-link tokens, copy-on-accept fork
+└── platform/    API edge: routing, auth-token validation, error mapping (crosscutting)
+```
+
+**C4 Container (L2):**
+
+```mermaid
+C4Container
+    title flashcards-app — Containers
+
+    Person(learner, "Learner")
+    Person(guest, "Guest")
+
+    Container_Boundary(device, "Learner's device") {
+        Container(mobile, "Mobile app", "Cross-platform (one codebase)", "UI, offline-first local-first logic, mutation queue")
+        ContainerDb(localstore, "Local store", "On-device database", "Cards/Sets + queued offline mutations")
+    }
+
+    Container_Boundary(backend, "flashcards-app backend (modular monolith)") {
+        Container(api, "API edge", "Backend service", "REST + sync endpoint; validates auth tokens; routes to modules")
+        Container(accounts, "Accounts module", "Backend module", "Registration, tokens, Guest to account import")
+        Container(library, "Library module", "Backend module", "Sets/Cards/Sides CRUD + review")
+        Container(sync, "Sync module", "Backend module", "Mutation intake, reconciliation, conflict copies")
+        Container(sharing, "Sharing module", "Backend module", "Share-link tokens, copy-on-accept fork")
+    }
+
+    ContainerDb(db, "Backend store", "Relational database", "learners, sets, cards, sides, share_links, sync versions")
+
+    Rel(learner, mobile, "Creates/reviews/syncs/shares", "HTTPS")
+    Rel(guest, mobile, "Creates/reviews locally", "on-device")
+    Rel(mobile, localstore, "Reads/writes offline", "local")
+    Rel(mobile, api, "Syncs mutations, fetches updates", "JSON/HTTPS")
+    Rel(api, accounts, "routes to")
+    Rel(api, library, "routes to")
+    Rel(api, sync, "routes to")
+    Rel(api, sharing, "routes to")
+    Rel(accounts, db, "reads/writes", "SQL")
+    Rel(library, db, "reads/writes", "SQL")
+    Rel(sync, db, "reads/writes", "SQL")
+    Rel(sharing, db, "reads/writes", "SQL")
+```
 
 ## 6. Runtime view
 
