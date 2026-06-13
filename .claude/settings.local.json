@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(gh api *)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "Bash(curl -fsSL https://raw.githubusercontent.com/genkovich/sdd/main/install.sh)",
+      "Bash(bash)",
+      "Bash(curl -fsSL https://raw.githubusercontent.com/genkovich/sdd/main/install.sh -o /tmp/sdd-install.sh)",
+      "Read(//tmp/**)",
+      "Bash(bash /tmp/sdd-install.sh claude)",
+      "Bash(cat .size)",
+      "Bash(ls adr/)"
+    ]
+  }
+}
