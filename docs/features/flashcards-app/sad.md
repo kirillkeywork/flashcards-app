@@ -79,7 +79,39 @@ is an open decision, deliberately deferred to §4 (Solution strategy) where it i
 
 ## 3. Context and scope
 
-<!-- pending Socratic walk -->
+flashcards-app lets self-learners create text Cards, study them by flipping, and keep their Sets in
+Sync across their own devices — online or offline. An Owner can share a Set via a single link; the
+Recipient receives an independent copy. The system spans mobile apps plus a backend Sync service,
+but at L1 it is one black box; the internal split lives in §5.
+
+<!-- brownfield: N/A — greenfield repo -->
+
+**Trust boundary.** Everything inside flashcards-app's backend is trusted; data crossing in from a
+device (Card/Set text, share-link tokens, auth credentials) is untrusted and validated/escaped at
+the boundary. A Guest's data never leaves the device until they register.
+
+**External systems (in / out):**
+
+| Actor or system | Type | Interaction |
+|---|---|---|
+| Learner | Person | Creates/organizes/reviews Cards; syncs across devices; shares Sets (as Owner) and accepts shared Sets (as Recipient) |
+| Guest | Person | Creates/reviews Cards locally; cannot sync or share until registered |
+| External services | System | **None in v1** (deliberate): first-party auth, in-app notifications, no third-party identity/email/analytics in the MVP trust zone |
+
+**C4 Context (L1):**
+
+```mermaid
+C4Context
+    title flashcards-app — System Context
+
+    Person(learner, "Learner", "Registered self-learner; creates, reviews, syncs, and shares Sets across own devices. Owner/Recipient are Learner sub-roles.")
+    Person(guest, "Guest", "Unauthenticated visitor; creates and reviews Cards locally on one device only.")
+
+    System(app, "flashcards-app", "Cross-platform study app: text-Card creation, flip-to-review, offline-first cross-device sync, and one-link Set sharing.")
+
+    Rel(learner, app, "Creates/reviews Cards, syncs across devices, shares/accepts Sets", "HTTPS")
+    Rel(guest, app, "Creates/reviews Cards locally", "on-device")
+```
 
 ## 4. Solution strategy
 
