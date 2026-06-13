@@ -277,7 +277,20 @@ worker surface in v1 (revisit if cleanup volume grows, §11).
 
 ## 8. Crosscutting concepts
 
-<!-- pending Socratic walk -->
+Greenfield — this section establishes the project conventions. Two cross the blast-radius gate
+(ID strategy, share-link tokens) and have ADRs; the rest are convention-level.
+
+| Concept | Convention | Where defined |
+|---|---|---|
+| ID strategy | Client-generated UUIDs so offline-created entities have stable final IDs before sync; server validates ownership | ADR-0008 |
+| Share-link tokens | Unguessable random capability tokens (hash stored), reusable, no auto-expiry, revocable; invalid/revoked → refuse without revealing existence | ADR-0009 |
+| Authentication | Bearer access token validated at the API edge (ADR-0006); tokens stored in iOS Keychain / Android Keystore | ADR-0006, here |
+| Logging | Structured, field `module=<name>`; **never log Card/Set text** (confidential, spec §6.1) | here |
+| Error handling | Domain sentinel error → ports mapping → JSON error body; client maps to user-facing messages | here |
+| Input handling | Card/Set text treated as data, escaped on render so pasted markup/scripts cannot execute (injection abuse case, spec §6.1) | here |
+| Rate limiting | Per-account creation limit per minute + per-free-account storage cap (spec §6.1); Guest creation is local-only, not server-side rate-limited | here |
+| Observability | Tracing spans on the sync request boundary; sync success / propagation metrics (§7) | here |
+| Internationalisation | Single UI language in v1; Card text is arbitrary user data (any language) | here |
 
 ## 9. Architecture decisions
 
