@@ -294,7 +294,20 @@ Greenfield — this section establishes the project conventions. Two cross the b
 
 ## 9. Architecture decisions
 
-<!-- pending Socratic walk -->
+| # | Title | Status | Section |
+|---|---|---|---|
+| 0001 | Split into a mobile-app surface and a backend-service surface | Accepted | §4 |
+| 0002 | Build the mobile client as a single cross-platform codebase | Accepted | §4 |
+| 0003 | Build an in-house offline-first sync engine over our own backend | Accepted | §4 |
+| 0004 | Resolve sync conflicts by record-level last-writer-wins with conflict copies | Accepted | §4 |
+| 0005 | Use a single relational backend store | Accepted | §4 |
+| 0006 | Use token-based authentication (bearer access + refresh) | Accepted | §4 |
+| 0007 | Deploy the backend as a single modular-monolith service | Accepted | §5 |
+| 0008 | Use client-generated UUIDs for Cards and Sets | Accepted | §8 |
+| 0009 | Use unguessable revocable capability tokens for share links | Accepted | §8 |
+| 0010 | Represent deletes as soft-delete tombstones within sync | Accepted | §6 |
+
+ADR files live under `docs/features/flashcards-app/adr/NNNN-<title>.md`.
 
 ## 10. Quality requirements
 
