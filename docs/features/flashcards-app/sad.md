@@ -256,7 +256,24 @@ sequenceDiagram
 
 ## 7. Deployment view
 
-<!-- pending Socratic walk -->
+The backend modular monolith runs as a **stateless service with ≥2 replicas behind a load balancer**,
+autoscaling on CPU/latency. Persistence is a **single relational primary**, with a **read replica**
+added as read load grows. Mobile apps ship via the **App Store / Play Store**; because the client is
+offline-first, transient backend downtime does not block create/edit/review. A **scheduled in-process
+job** handles permanent deletion after the recovery window and conflict-copy retention — no separate
+worker surface in v1 (revisit if cleanup volume grows, §11).
+
+**Monitoring:**
+- Metrics: sync reconciliation success rate, sync propagation p95, API latency p95, conflict rate,
+  error rate.
+- Alerts: sync success < 99.5% → page on-call; backend availability < 99.9% monthly SLO → page;
+  sync propagation p95 > 5 s → warn.
+- Tracing: spans on the sync request boundary (mutation intake → reconciliation → response).
+
+**Scaling thresholds:**
+- One database comfortable up to ~10M Cards / low-thousands concurrent syncs.
+- Add a read replica above sustained read load; partition the `cards` table by `learner_id` beyond
+  ~50M rows.
 
 ## 8. Crosscutting concepts
 
