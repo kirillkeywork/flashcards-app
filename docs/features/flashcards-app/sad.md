@@ -4,7 +4,7 @@ owner: "Architect / Tech Lead"
 reviewers: ["Tech Lead", "Security Lead"]
 updated_at: "2026-06-13"
 feature_size: "XL"
-target_surfaces: []  # filled in §4 — subset of: backend-service | web-frontend | mobile-app | desktop-app | cli | worker | library-sdk. Read (never re-derived) by api/sequences/tasks/plan-tests/review → _shared/surfaces.md
+target_surfaces: [mobile-app, backend-service]  # read (never re-derived) by api/sequences/tasks/plan-tests/review → _shared/surfaces.md
 ---
 
 # Software Architecture Document — flashcards-app
@@ -115,7 +115,39 @@ C4Context
 
 ## 4. Solution strategy
 
-<!-- pending Socratic walk -->
+**Target surfaces:** `mobile-app` + `backend-service` (frontmatter `target_surfaces`). The product is a
+cross-platform mobile client backed by a server that owns sync, accounts, and sharing. There is no
+web surface in v1.
+
+**Top strategic choices (the seeds for ADRs):**
+
+1. **Two surfaces — a mobile-app client and a backend-service** (ADR-0001). The Learner-facing
+   product is mobile (iOS + Android, spec §1); Sync, accounts, and Set sharing are inherently
+   server-mediated (spec §6.1), so the system splits into a device client and a backend. Multi-surface
+   is irreversible and multi-module, hence an ADR.
+2. **Cross-platform mobile delivery — one codebase** (ADR-0002). A single cross-platform codebase
+   serves both platforms, matching the spec's "simple and shippable" positioning and a small team.
+   The ≥60 fps Flip and offline-first targets are achievable on a modern cross-platform framework but
+   must be profiled on a mid-tier device (§10, §11).
+3. **In-house offline-first sync engine over our own backend** (ADR-0003). Each device holds a local
+   store and a mutation queue; changes replicate to the backend and out to the Learner's other
+   devices. Built in-house (not a managed BaaS) to retain full control over the exact conflict model
+   the spec dictates and to keep confidential data first-party — this is why §3 lists no external
+   systems. This is the feature's defining, most-irreversible decision.
+4. **Last-writer-wins conflict resolution at the whole-Card (record) level, with conflict copies**
+   (ADR-0004). The version the server receives most recently wins for the entire Card; exact ties
+   break deterministically so every device converges; the losing whole-Card version is kept as a
+   recoverable conflict copy (spec AC-07, glossary). Drives the data shape across client and server.
+5. **Single relational backend store** (ADR-0005). Clear entities with relationships
+   (Learner → Set → Card → Side, plus share links and sync versions) and transactional reconciliation
+   favour one relational database; the row version maps cleanly onto the record-level LWW of ADR-0004.
+6. **Token-based authentication** (ADR-0006). A short-lived bearer access token plus a refresh token
+   on each request — stateless on the server, natural for a multi-device offline-first mobile client.
+   This is the first authorization boundary (spec §6.1); every Set/Card read is scoped to the
+   requesting Learner.
+
+Each tactical decision in later sections traces to one of these seeds. Tactical decisions that
+*contradict* a strategic choice are surfaced in §11.
 
 ## 5. Building block view
 
