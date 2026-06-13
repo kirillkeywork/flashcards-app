@@ -311,7 +311,30 @@ ADR files live under `docs/features/flashcards-app/adr/NNNN-<title>.md`.
 
 ## 10. Quality requirements
 
-<!-- pending Socratic walk -->
+Each top-3 goal from §1 expanded into a full scenario. Numbers are verbatim from spec §6 NFR.
+
+**QG-1. Offline-first data integrity**
+- **When:** a Learner creates/edits/reviews with no network; later two devices reconcile after offline
+  edits.
+- **Then:** 100% of create / edit / review works with no network; ≥99.5% of reconciliations complete
+  without data loss; sync propagation p95 ≤5 s for a Set ≤100 Cards.
+- **How verify:** offline test suite in CI (offline capability); server reconciliation success / total
+  (sync success rate); server reconciliation timestamp vs client reconnect (propagation p95).
+
+**QG-2. Responsive study experience**
+- **When:** the Learner flips a Card, saves locally, and cold-starts the app on a mid-tier device
+  (~4 GB RAM, 3-year-old phone, release build).
+- **Then:** Flip animation ≥60 fps (frame time ≤16 ms) during the flip; local Card save/edit p95
+  ≤100 ms perceived; app cold start to usable library ≤2 s.
+- **How verify:** on-device frame-timing profile; on-device interaction trace; on-device startup trace.
+
+**QG-3. Cross-account privacy & isolation**
+- **When:** Learner A attempts to open or edit Learner B's private Set; an invalid or revoked share
+  link is opened.
+- **Then:** access is denied and existence is hidden (as if the Set does not exist for A); a revoked
+  link is refused without revealing whether the Set exists.
+- **How verify:** authorization test suite covering cross-account access (AC-14) and share-link
+  enumeration/revocation (AC-11b); part of the required security review (spec §6.1).
 
 ## 11. Risks and technical debt
 
