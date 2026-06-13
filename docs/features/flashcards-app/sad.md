@@ -361,4 +361,19 @@ spec with their stated due dates._
 
 ## 12. Glossary
 
-<!-- pending Socratic walk -->
+Domain terms are canonical from [CONTEXT.md](./CONTEXT.md); technical terms below were introduced
+during this design.
+
+| Term | Meaning |
+|---|---|
+| Learner / Owner / Recipient / Guest | The roles, per CONTEXT.md — authenticated user; Set source owner; holder of a shared copy; unauthenticated local-only visitor |
+| Card / Side / Flip | A study item with one or two Sides; the rotation that reveals a back Side |
+| Set / Library | A named ordered collection of Cards; the collection of all a Learner's Sets |
+| Sync / Sync conflict / conflict copy | Cross-device propagation; the offline-double-edit state; the preserved losing whole-Card version |
+| Private Set / Shared Set | Owner-only by default; a Set made available by a share link as an independent copy-on-accept |
+| Target surface | A separately runnable C4 container the feature owns — here `mobile-app` + `backend-service` |
+| Modular monolith | One deployable backend process containing the four modules with enforced internal boundaries (ADR-0007) |
+| Mutation queue | The on-device queue of offline edits awaiting sync to the backend |
+| LWW (last-writer-wins) | Conflict rule: the latest-server-received whole Card wins, ties broken deterministically (ADR-0004) |
+| Tombstone | A versioned `deleted=true` record that lets a delete win over a stale offline edit and stay recoverable for a window (ADR-0010) |
+| Capability token | An unguessable random share-link token; possession grants copy-on-accept of one Set (ADR-0009) |
