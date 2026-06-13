@@ -10,7 +10,9 @@
       "Read(//tmp/**)",
       "Bash(bash /tmp/sdd-install.sh claude)",
       "Bash(cat .size)",
-      "Bash(ls adr/)"
+      "Bash(ls adr/)",
+      "Bash(git add *)",
+      "Bash(git commit -q -m 'design: flashcards-app sad §11 — risks + accepted debt *)"
     ]
   }
 }

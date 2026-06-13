@@ -338,7 +338,26 @@ Each top-3 goal from §1 expanded into a full scenario. Numbers are verbatim fro
 
 ## 11. Risks and technical debt
 
-<!-- pending Socratic walk -->
+| Risk / debt | Severity | Mitigation | Owner |
+|---|---|---|---|
+| In-house sync engine is complex; sync bugs risk data loss | High | Extensive sync/conflict test suite; conflict copies + tombstones as safety nets; ≥99.5% success SLO alert | Backend Lead |
+| 60 fps Flip may not hold on mid-tier devices with a cross-platform framework | Medium | Profile on a mid-tier reference device each release; simplify/fallback animation if needed (QG-2) | Mobile Lead |
+| Effort budget + deadline undefined (§2) | Medium | PM sets budget/timeline before `tasks` | PM |
+| Manual card-creation friction (top churn risk); no bulk import in MVP | Medium | Monitor activation KPI; bulk import on roadmap (spec §8) | PM |
+| Tombstone + conflict-copy storage growth | Low | Scheduled cleanup after recovery window (§7); per-free-account storage cap | Backend Lead |
+
+**Accepted debt (acceptable in v1, plan to fix later):**
+- No spaced-repetition scheduling in v1 (deliberate MVP cut, spec §3).
+- Single database, no sharding/partitioning until the §7 thresholds (~10M / ~50M Cards).
+- Access-token revocation is not instant — mitigated by short access-token TTL + refresh-token
+  revocation (ADR-0006).
+- Single UI language in v1 (Card text remains arbitrary user data).
+
+_Note: the spec §8 open question on recovering the losing conflict version (due before design) is
+resolved by ADR-0004 + ADR-0010 — the losing whole-Card version is kept as a recoverable conflict
+copy with a restore action, within the tombstone recovery window. Remaining spec §8 open questions
+(monetization, spaced-repetition timing, bulk import, share→signup attribution) stay PM-owned per the
+spec with their stated due dates._
 
 ## 12. Glossary
 
