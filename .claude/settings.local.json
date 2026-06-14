@@ -14,7 +14,19 @@
       "Bash(git add *)",
       "Bash(git commit -q -m 'design: flashcards-app sad §11 — risks + accepted debt *)",
       "Bash(grep -c '```mermaid' sad.md)",
-      "Bash(git commit -q -m 'chore: record mermaid-check permission from design finalization *)"
+      "Bash(git commit -q -m 'chore: record mermaid-check permission from design finalization *)",
+      "Bash(npx --no -y @mermaid-js/mermaid-cli --version)",
+      "Bash(npx -y @mermaid-js/mermaid-cli mmdc -i docs/features/flashcards-app/sad.md -o /tmp/_mmd_check.md)",
+      "Bash(echo \"EXIT:$?\")",
+      "Bash(npx -y @mermaid-js/mermaid-cli --help)",
+      "Bash(npx -y @mermaid-js/mermaid-cli -i docs/features/flashcards-app/sad.md -o /tmp/_mmd_check.md)",
+      "Bash(python3 -)",
+      "Bash(npx -y @mermaid-js/mermaid-cli -i /tmp/_new_flows.md -o /tmp/_new_flows_out.md)",
+      "Bash(npx -y @mermaid-js/mermaid-cli -i /tmp/_new_flows2.md -o /tmp/_new_flows2_out.md)",
+      "Bash(npx -y @mermaid-js/mermaid-cli -i /tmp/_final_check.md -o /tmp/_final_check_out.md)",
+      "Bash(git commit -m ' *)",
+      "Bash(npx -y @mermaid-js/mermaid-cli -i docs/features/flashcards-app/sad.md -o /tmp/_seed_check.md)",
+      "Bash(echo \"Exit code: $?\")"
     ]
   }
 }
