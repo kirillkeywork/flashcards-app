@@ -26,7 +26,9 @@
       "Bash(npx -y @mermaid-js/mermaid-cli -i /tmp/_final_check.md -o /tmp/_final_check_out.md)",
       "Bash(git commit -m ' *)",
       "Bash(npx -y @mermaid-js/mermaid-cli -i docs/features/flashcards-app/sad.md -o /tmp/_seed_check.md)",
-      "Bash(echo \"Exit code: $?\")"
+      "Bash(echo \"Exit code: $?\")",
+      "Bash(npx -y @mermaid-js/mermaid-cli --version)",
+      "Bash(git -C \"/Users/k.kotelenets/Documents/Agentic Eng Workshop\" status)"
     ]
   }
 }

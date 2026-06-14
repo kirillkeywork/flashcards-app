@@ -1,0 +1,1191 @@
+openapi: 3.1.0
+
+info:
+  title: flashcards-app API
+  version: 0.1.0
+  description: |
+    Backend API for flashcards-app — a cross-platform (iOS + Android) study app for universal
+    self-learners. Handles three concerns: account management (auth module), offline-first
+    cross-device sync with last-writer-wins conflict resolution (sync module), and one-link Set
+    sharing (sharing module). Guest users operate entirely on-device; sync and sharing require a
+    registered Learner account. Library mutations (create, edit, delete Cards and Sets, record
+    review marks) flow through the sync module as typed mutations, not as individual CRUD endpoints,
+    to preserve offline idempotency across a Learner's devices (spec §1, ADR-0003).
+
+servers:
+  - url: https://api.example.com
+    description: Production
+  - url: http://localhost
+    description: Local
+
+# Global default — every operation requires a bearer token unless it overrides with `security: []`.
+security:
+  - BearerAuth: []
+
+paths:
+
+  # ── Auth module ────────────────────────────────────────────────────────────────────────────────
+  # US-06 (try before signing up → register), US-04 (sign in on second device)
+
+  /api/v1/auth/register:
+    post:
+      summary: Register a new Learner account
+      operationId: registerLearner
+      description: |
+        Creates a Learner account and returns a bearer token pair. Guest-created local content is
+        imported by calling POST /api/v1/sync/push immediately after with the returned access token
+        (AC-13b — two-step: register → sync/push all queued local mutations).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterRequest" }
+            example:
+              email: "testuser@example.test"
+              password: "Test-P@ssw0rd"
+      responses:
+        "201":
+          description: Account created — token pair returned
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthTokens" }
+              example:
+                access_token: "<jwt>"
+                refresh_token: "<opaque-token>"
+                access_token_expires_at: "2026-06-14T01:00:00Z"
+        "409":
+          description: Email already registered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                code: "auth.email_already_registered"
+                message: "An account with this email already exists."
+        "422":
+          description: Validation error (invalid email format, password too short)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                code: "auth.invalid_input"
+                message: "Email must be a valid address."
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/v1/auth/login:
+    post:
+      summary: Sign in with email and password
+      operationId: loginLearner
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequest" }
+            example:
+              email: "testuser@example.test"
+              password: "Test-P@ssw0rd"
+      responses:
+        "200":
+          description: Authenticated — token pair returned
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthTokens" }
+              example:
+                access_token: "<jwt>"
+                refresh_token: "<opaque-token>"
+                access_token_expires_at: "2026-06-14T01:00:00Z"
+        "401":
+          description: Invalid credentials
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                code: "auth.invalid_credentials"
+                message: "Email or password is incorrect."
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/v1/auth/token/refresh:
+    post:
+      summary: Exchange a refresh token for a new access token
+      operationId: refreshToken
+      description: Refresh token is sent in the request body; no bearer token required on this endpoint.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RefreshRequest" }
+            example:
+              refresh_token: "<opaque-token>"
+      responses:
+        "200":
+          description: New access token issued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthTokens" }
+              example:
+                access_token: "<new-jwt>"
+                refresh_token: "<opaque-token>"
+                access_token_expires_at: "2026-06-14T02:00:00Z"
+        "401":
+          description: Refresh token expired, revoked, or not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                code: "auth.refresh_token_invalid"
+                message: "Refresh token is expired or has been revoked."
+
+  /api/v1/auth/logout:
+    post:
+      summary: Revoke the current refresh token (sign out on this device)
+      operationId: logoutLearner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LogoutRequest" }
+            example:
+              refresh_token: "<opaque-token>"
+      responses:
+        "204":
+          description: Refresh token revoked — no body
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+
+  # ── Sync module ────────────────────────────────────────────────────────────────────────────────
+  # US-01 (create card), US-02 (create set), US-03 (record review mark),
+  # US-04 (sync across devices), US-07 (edit / delete own content)
+  # All library mutations (create/update/delete Sets, Cards, Sides, ReviewMarks) flow through
+  # sync/push as typed mutations.  Direct per-entity CRUD endpoints are intentionally absent —
+  # every write starts on-device in the offline mutation queue (ADR-0003).
+
+  /api/v1/sync/push:
+    post:
+      summary: Push a batch of offline mutations
+      operationId: pushMutations
+      description: |
+        Receives ordered mutations from the device's offline queue. Each mutation carries a
+        client-generated UUID (`id`) that is stored in `processed_mutations` to guarantee
+        at-most-once application — duplicate mutation IDs are silently skipped with
+        `skipped_duplicate` status. Retry-safe: the entire batch can be re-sent on network failure.
+        The response includes the reconciled state of each mutation and any conflict copies created
+        by the LWW resolver (AC-07, ADR-0004). Ownership is checked per mutation against the
+        authenticated Learner; a mutation targeting another Learner's entity returns
+        `rejected_not_owned` without revealing whether the entity exists (AC-14).
+        Validation errors (blank Set name, all-blank Sides) are also surfaced per-mutation.
+        Pass `acknowledged_conflict_ids` to dismiss conflict copies the user has already reviewed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SyncPushRequest" }
+            example:
+              mutations:
+                - id: "00000000-0000-0000-0000-000000000001"
+                  type: "card.create"
+                  occurred_at: "2026-06-14T00:00:00Z"
+                  payload:
+                    card_id: "00000000-0000-0000-0000-000000000002"
+                    set_id: "00000000-0000-0000-0000-000000000003"
+                    version: 1
+                    position: 0
+                    sides:
+                      - id: "00000000-0000-0000-0000-000000000004"
+                        position: 1
+                        content: "Front side text"
+                      - id: "00000000-0000-0000-0000-000000000005"
+                        position: 2
+                        content: "Back side text"
+              acknowledged_conflict_ids: []
+      responses:
+        "200":
+          description: Mutations reconciled — results and any new conflict copies returned
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncPushResponse" }
+              example:
+                results:
+                  - mutation_id: "00000000-0000-0000-0000-000000000001"
+                    status: "applied"
+                    validation_error: null
+                conflict_copies: []
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "422":
+          description: Request-level malformed payload (unknown mutation type, missing required field)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                code: "sync.invalid_mutation"
+                message: "Mutation type is unrecognised or payload is missing a required field."
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/v1/sync/pull:
+    get:
+      summary: Pull library snapshot or incremental delta
+      operationId: pullLibrary
+      description: |
+        Returns all Sets, Cards, Sides, and pending ConflictCopy notices for the authenticated
+        Learner. Omit `since` for a full snapshot (initial sync on a new device — AC-08). Pass
+        `since` for an incremental delta: only records whose `updated_at` is after that timestamp.
+        Tombstoned records (`deleted_at` non-null) are always included so receiving devices can
+        remove stale local copies (AC-08b). `synced_at` in the response is the server timestamp to
+        use as the `since` checkpoint on the next pull.
+      parameters:
+        - in: query
+          name: since
+          description: ISO-8601 timestamp; returns only records with `updated_at` after this value. Omit for a full snapshot.
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Library snapshot or delta
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncPullResponse" }
+              example:
+                sets:
+                  - id: "00000000-0000-0000-0000-000000000003"
+                    learner_id: "00000000-0000-0000-0000-000000000010"
+                    name: "Test Set"
+                    version: 1
+                    deleted_at: null
+                    created_at: "2026-06-14T00:00:00Z"
+                    updated_at: "2026-06-14T00:00:00Z"
+                cards: []
+                sides: []
+                conflict_copies: []
+                synced_at: "2026-06-14T00:05:00Z"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+
+  # ── Sharing module ─────────────────────────────────────────────────────────────────────────────
+  # US-05 (share a Set via link, accept, revoke)
+
+  /api/v1/sets/{set_id}/share-links:
+    parameters:
+      - in: path
+        name: set_id
+        required: true
+        description: Owner's Set to share
+        schema: { type: string, format: uuid }
+
+    post:
+      summary: Create a share link for a Set
+      operationId: createShareLink
+      description: |
+        Generates an unguessable capability token for the Set and stores its SHA-256 hash
+        (ADR-0009). The plain token is returned once and never stored again. The link is reusable
+        by any number of Recipients with no automatic expiry (AC-11b). Returns 404 if the Set does
+        not exist or is not owned by the authenticated Learner (existence hidden, AC-14).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ShareLinkCreate" }
+            example: {}
+      responses:
+        "201":
+          description: Share link created — plain token returned once
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShareLinkCreated" }
+              example:
+                id: "00000000-0000-0000-0000-000000000020"
+                set_id: "00000000-0000-0000-0000-000000000003"
+                token: "<plain-capability-token>"
+                share_url: "https://app.example.test/share/<plain-capability-token>"
+                status: "active"
+                created_at: "2026-06-14T00:00:00Z"
+        "404":
+          description: Set not found or not owned by the caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                code: "set.not_found"
+                message: "Set not found."
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+    get:
+      summary: List share links for a Set (Owner view)
+      operationId: listShareLinks
+      description: |
+        Lists all share links (active and revoked) for the Set. Returns 404 if the Set does not
+        exist or is not owned by the authenticated Learner (AC-14 — existence hidden).
+      parameters:
+        - in: query
+          name: after
+          description: Cursor — id of the last item seen; the page starts after it
+          schema: { type: string, format: uuid }
+        - in: query
+          name: before
+          schema: { type: string, format: uuid }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShareLinkPage" }
+              example:
+                items:
+                  - id: "00000000-0000-0000-0000-000000000020"
+                    set_id: "00000000-0000-0000-0000-000000000003"
+                    status: "active"
+                    revoked_at: null
+                    created_at: "2026-06-14T00:00:00Z"
+                    updated_at: "2026-06-14T00:00:00Z"
+                has_next: false
+                has_prev: false
+                next_cursor: null
+        "404":
+          description: Set not found or not owned by the caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                code: "set.not_found"
+                message: "Set not found."
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+
+  /api/v1/sets/{set_id}/share-links/{link_id}:
+    parameters:
+      - in: path
+        name: set_id
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: link_id
+        required: true
+        description: share_links.id — server-generated UUID
+        schema: { type: string, format: uuid }
+
+    delete:
+      summary: Revoke a share link
+      operationId: revokeShareLink
+      description: |
+        Sets `share_links.status` to "revoked" and records `revoked_at` (AC-11b). Existing
+        Recipient copies are unaffected — independence is guaranteed by copy-on-accept (AC-11).
+        Returns 404 if the Set or share link does not exist or is not owned by the caller.
+      responses:
+        "204":
+          description: Revoked — no body
+        "404":
+          description: Set or share link not found or not owned by caller
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                code: "share.not_found"
+                message: "Share link not found."
+        "409":
+          description: Share link is already revoked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                code: "share.already_revoked"
+                message: "Share link has already been revoked."
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+
+  /api/v1/share-links/{token}:
+    parameters:
+      - in: path
+        name: token
+        required: true
+        description: Plain capability token from the share URL (not the stored hash)
+        schema: { type: string }
+
+    get:
+      summary: Preview a shared Set before accepting (validate token)
+      operationId: previewSharedSet
+      description: |
+        Validates the capability token and returns a preview (Set name and Card count) without
+        performing the fork. No authentication required — a Guest or unregistered Recipient can
+        preview before deciding to register (AC-12). Returns 404 for both invalid and revoked
+        tokens so the Recipient cannot determine whether a Set ever existed at that URL (AC-11b).
+      security: []
+      responses:
+        "200":
+          description: Token valid — Set preview returned
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShareLinkPreview" }
+              example:
+                set_name: "Test Set"
+                card_count: 12
+        "404":
+          description: Token not found or revoked (no distinction revealed — AC-11b)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                code: "share.token_not_found"
+                message: "Share link is not found or is no longer active."
+
+  /api/v1/share-links/{token}/accept:
+    parameters:
+      - in: path
+        name: token
+        required: true
+        schema: { type: string }
+
+    post:
+      summary: Accept a shared Set into the Recipient's library
+      operationId: acceptSharedSet
+      description: |
+        Forks the source Set (deep-copy of Set, Cards, and Sides) under the authenticated
+        Learner's account, giving them an independent copy (AC-09). The Recipient can edit their
+        copy freely without affecting the Owner's source (AC-10). The Owner's subsequent deletion
+        does not cascade to the Recipient's copy (AC-11). Server generates new UUIDs for the
+        forked Cards and Sides; the Recipient provides `recipient_set_id` for the new Set
+        (client-generated, ADR-0008). The response includes the full forked data so the client
+        can hydrate its local store without a separate sync/pull. Idempotency-Key prevents a
+        double-fork on network retry (TTL 24 h).
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          description: Client-generated UUID; the server returns the first result on retry (TTL 24 h)
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AcceptShareRequest" }
+            example:
+              recipient_set_id: "00000000-0000-0000-0000-000000000030"
+      responses:
+        "201":
+          description: Fork created — Recipient's new Set with full Card data returned
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AcceptShareResponse" }
+              example:
+                set:
+                  id: "00000000-0000-0000-0000-000000000030"
+                  learner_id: "00000000-0000-0000-0000-000000000099"
+                  name: "Test Set"
+                  version: 0
+                  deleted_at: null
+                  created_at: "2026-06-14T00:10:00Z"
+                  updated_at: "2026-06-14T00:10:00Z"
+                cards: []
+                sides: []
+        "404":
+          description: Token not found or revoked (no distinction revealed — AC-11b)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                code: "share.token_not_found"
+                message: "Share link is not found or is no longer active."
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "409":
+          description: Idempotency-Key collision with a different payload
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                code: "share.idempotency_conflict"
+                message: "A different request was already submitted with this Idempotency-Key."
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+# ── Components ─────────────────────────────────────────────────────────────────────────────────
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  responses:
+    Unauthenticated:
+      description: Missing or expired bearer token
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            code: "auth.token_expired"
+            message: "Access token is missing or has expired."
+    RateLimited:
+      description: Too many requests — per-account creation limit or storage cap exceeded (spec §6.1)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            code: "rate_limit.exceeded"
+            message: "Too many requests. Please slow down."
+
+  schemas:
+
+    # ── Shared ────────────────────────────────────────────────────────────────
+
+    # Unified error envelope. `code` is the neutral `module.error_name` convention —
+    # a naming rule, not a language artifact. Must exist in the repo's error definitions.
+    Error:
+      type: object
+      required: [code, message]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          pattern: "^[a-z_]+\\.[a-z_]+$"
+          example: "module.error_name"
+        message:
+          type: string
+        details:
+          type: object
+          description: Optional structured context (field errors, conflicting id, …)
+
+    # ── Auth schemas ──────────────────────────────────────────────────────────
+
+    RegisterRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+          description: "learners.email — UNIQUE; login credential"
+        password:
+          type: string
+          minLength: 8
+          maxLength: 72
+          description: "Plain text; server hashes → learners.password_hash. Never logged (spec §6.1)."
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        password:
+          type: string
+          minLength: 1
+          maxLength: 72
+
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+          description: "Opaque token; SHA-256 hash stored in refresh_tokens.token_hash"
+
+    LogoutRequest:
+      type: object
+      required: [refresh_token]
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+
+    AuthTokens:
+      type: object
+      required: [access_token, refresh_token, access_token_expires_at]
+      additionalProperties: false
+      properties:
+        access_token:
+          type: string
+          description: "Short-lived bearer JWT (ADR-0006)"
+        refresh_token:
+          type: string
+          description: "Opaque long-lived token; hash in refresh_tokens.token_hash"
+        access_token_expires_at:
+          type: string
+          format: date-time
+          description: "Absolute expiry of the access token; client uses this to schedule refresh"
+
+    # ── Sync schemas ──────────────────────────────────────────────────────────
+
+    SyncPushRequest:
+      type: object
+      required: [mutations]
+      additionalProperties: false
+      properties:
+        mutations:
+          type: array
+          items: { $ref: "#/components/schemas/Mutation" }
+          description: Ordered queue of offline mutations to apply. Empty array is valid (no-op push).
+        acknowledged_conflict_ids:
+          type: array
+          items: { type: string, format: uuid }
+          description: |
+            IDs of ConflictCopy records the Learner has reviewed; the server removes them from
+            subsequent sync/pull responses. Omit or send empty to leave conflict notices unchanged.
+
+    Mutation:
+      type: object
+      required: [id, type, occurred_at, payload]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: "Client-generated idempotency key → stored as processed_mutations.id (PK)"
+        type:
+          type: string
+          enum:
+            - set.create
+            - set.update
+            - set.delete
+            - card.create
+            - card.update
+            - card.delete
+            - review_mark.create
+          description: Mutation type; payload shape is discriminated by this field
+        occurred_at:
+          type: string
+          format: date-time
+          description: Client-local timestamp when mutation was recorded; informational only
+        payload:
+          description: Type-specific payload — shape varies by `type`
+          oneOf:
+            - $ref: "#/components/schemas/SetCreatePayload"
+            - $ref: "#/components/schemas/SetUpdatePayload"
+            - $ref: "#/components/schemas/SetDeletePayload"
+            - $ref: "#/components/schemas/CardCreatePayload"
+            - $ref: "#/components/schemas/CardUpdatePayload"
+            - $ref: "#/components/schemas/CardDeletePayload"
+            - $ref: "#/components/schemas/ReviewMarkCreatePayload"
+
+    SetCreatePayload:
+      type: object
+      required: [set_id, name, version]
+      additionalProperties: false
+      properties:
+        set_id:
+          type: string
+          format: uuid
+          description: "Client-generated → sets.id (ADR-0008; no DB DEFAULT)"
+        name:
+          type: string
+          maxLength: 255
+          description: "sets.name; must not be blank or only whitespace (AC-04)"
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+          description: "sets.version — client-incremented; LWW comparator (ADR-0004)"
+
+    SetUpdatePayload:
+      type: object
+      required: [set_id, name, version]
+      additionalProperties: false
+      properties:
+        set_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 255
+          description: "sets.name; must not be blank (AC-04)"
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+
+    SetDeletePayload:
+      type: object
+      required: [set_id, version]
+      additionalProperties: false
+      properties:
+        set_id:
+          type: string
+          format: uuid
+          description: "Set to tombstone — server sets sets.deleted_at (ADR-0010)"
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+
+    CardCreatePayload:
+      type: object
+      required: [card_id, set_id, position, version, sides]
+      additionalProperties: false
+      properties:
+        card_id:
+          type: string
+          format: uuid
+          description: "Client-generated → cards.id (ADR-0008)"
+        set_id:
+          type: string
+          format: uuid
+          description: "Parent Set → cards.set_id"
+        position:
+          type: integer
+          minimum: 0
+          description: "cards.position — display order within the Set (ties broken by created_at)"
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+          description: "cards.version — client-incremented; LWW comparator (ADR-0004)"
+        sides:
+          type: array
+          minItems: 1
+          maxItems: 2
+          items: { $ref: "#/components/schemas/SideInput" }
+          description: "At least one Side with non-blank content required (AC-02)"
+
+    CardUpdatePayload:
+      type: object
+      required: [card_id, set_id, position, version, sides]
+      additionalProperties: false
+      properties:
+        card_id:
+          type: string
+          format: uuid
+        set_id:
+          type: string
+          format: uuid
+        position:
+          type: integer
+          minimum: 0
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+        sides:
+          type: array
+          minItems: 1
+          maxItems: 2
+          items: { $ref: "#/components/schemas/SideInput" }
+
+    CardDeletePayload:
+      type: object
+      required: [card_id, set_id, version]
+      additionalProperties: false
+      properties:
+        card_id:
+          type: string
+          format: uuid
+          description: "Card to tombstone — server sets cards.deleted_at (ADR-0010)"
+        set_id:
+          type: string
+          format: uuid
+          description: "cards.set_id — required for ownership check without an extra join"
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+
+    ReviewMarkCreatePayload:
+      type: object
+      required: [mark_id, card_id, known]
+      additionalProperties: false
+      properties:
+        mark_id:
+          type: string
+          format: uuid
+          description: "Client-generated → review_marks.id (ADR-0008)"
+        card_id:
+          type: string
+          format: uuid
+          description: "review_marks.card_id"
+        known:
+          type: boolean
+          description: "review_marks.known — true = Learner marked the card as known (AC-05)"
+
+    SideInput:
+      type: object
+      required: [id, position, content]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: "Client-generated → sides.id (ADR-0008)"
+        position:
+          type: integer
+          enum: [1, 2]
+          description: "sides.position — 1 = front, 2 = back; UNIQUE(card_id, position) enforced at DB"
+        content:
+          type: string
+          description: "sides.content (TEXT); must be non-blank on at least one side (AC-02)"
+
+    SyncPushResponse:
+      type: object
+      required: [results, conflict_copies]
+      additionalProperties: false
+      properties:
+        results:
+          type: array
+          items: { $ref: "#/components/schemas/MutationResult" }
+          description: One entry per mutation in the request, in the same order
+        conflict_copies:
+          type: array
+          items: { $ref: "#/components/schemas/ConflictCopy" }
+          description: Conflict copies created during this push (AC-07); empty if no conflicts arose
+
+    MutationResult:
+      type: object
+      required: [mutation_id, status]
+      additionalProperties: false
+      properties:
+        mutation_id:
+          type: string
+          format: uuid
+          description: Echoes the client mutation id
+        status:
+          type: string
+          enum:
+            - applied
+            - skipped_duplicate
+            - skipped_tombstone_wins
+            - rejected_not_owned
+            - rejected_validation
+          description: |
+            applied               — mutation applied as the new version;
+            skipped_duplicate     — mutation_id already in processed_mutations (idempotency replay);
+            skipped_tombstone_wins — a newer tombstone for this entity already exists (AC-08b, ADR-0010);
+            rejected_not_owned    — entity does not exist for this Learner (AC-14 — existence hidden);
+            rejected_validation   — payload failed a domain invariant (blank name, blank sides — AC-02/04)
+        validation_error:
+          description: Present only when status = rejected_validation; null otherwise
+          type: ["object", "null"]
+          properties:
+            code: { type: string }
+            message: { type: string }
+
+    SyncPullResponse:
+      type: object
+      required: [sets, cards, sides, conflict_copies, synced_at]
+      additionalProperties: false
+      properties:
+        sets:
+          type: array
+          items: { $ref: "#/components/schemas/Set" }
+          description: All Sets for the Learner including tombstones (deleted_at non-null → AC-08b)
+        cards:
+          type: array
+          items: { $ref: "#/components/schemas/Card" }
+        sides:
+          type: array
+          items: { $ref: "#/components/schemas/Side" }
+        conflict_copies:
+          type: array
+          items: { $ref: "#/components/schemas/ConflictCopy" }
+          description: Pending conflict copies not yet acknowledged — Learner should be notified (AC-07)
+        synced_at:
+          type: string
+          format: date-time
+          description: Server timestamp to use as the `since` checkpoint on the next pull
+
+    # ── Domain entity schemas ─────────────────────────────────────────────────
+
+    Set:
+      type: object
+      required: [id, learner_id, name, version, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: "sets.id — client-generated (ADR-0008)"
+        learner_id:
+          type: string
+          format: uuid
+          description: "sets.learner_id — owner FK"
+        name:
+          type: string
+          maxLength: 255
+          description: "sets.name"
+        version:
+          type: integer
+          format: int64
+          description: "sets.version — LWW version counter"
+        deleted_at:
+          type: ["string", "null"]
+          format: date-time
+          description: "sets.deleted_at — non-null = tombstoned (ADR-0010)"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    Card:
+      type: object
+      required: [id, set_id, learner_id, position, version, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: "cards.id — client-generated (ADR-0008)"
+        set_id:
+          type: string
+          format: uuid
+          description: "cards.set_id"
+        learner_id:
+          type: string
+          format: uuid
+          description: "cards.learner_id — denormalized for fast ownership check without join"
+        position:
+          type: integer
+          description: "cards.position — display order; ties broken by created_at"
+        version:
+          type: integer
+          format: int64
+          description: "cards.version — LWW version counter"
+        deleted_at:
+          type: ["string", "null"]
+          format: date-time
+          description: "cards.deleted_at — tombstone (ADR-0010)"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    Side:
+      type: object
+      required: [id, card_id, position, content, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: "sides.id — client-generated (ADR-0008)"
+        card_id:
+          type: string
+          format: uuid
+          description: "sides.card_id"
+        position:
+          type: integer
+          enum: [1, 2]
+          description: "sides.position — 1 = front, 2 = back; UNIQUE(card_id, position)"
+        content:
+          type: string
+          description: "sides.content"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ConflictCopy:
+      type: object
+      required: [id, card_id, learner_id, card_version, snapshot, purge_after, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: "conflict_copies.id — server-generated"
+        card_id:
+          type: string
+          format: uuid
+          description: "conflict_copies.card_id — the winning Card that displaced this copy"
+        learner_id:
+          type: string
+          format: uuid
+          description: "conflict_copies.learner_id"
+        card_version:
+          type: integer
+          format: int64
+          description: "conflict_copies.card_version — version of the losing snapshot"
+        snapshot:
+          $ref: "#/components/schemas/ConflictSnapshot"
+          description: "conflict_copies.snapshot (JSONB) — full losing Card + Sides"
+        purge_after:
+          type: string
+          format: date-time
+          description: "conflict_copies.purge_after — scheduled cleanup removes the copy after this time"
+        created_at:
+          type: string
+          format: date-time
+
+    ConflictSnapshot:
+      type: object
+      required: [id, set_id, position, sides]
+      additionalProperties: false
+      description: "Mirrors conflict_copies.snapshot JSONB column (ADR-0004)"
+      properties:
+        id:
+          type: string
+          format: uuid
+        set_id:
+          type: string
+          format: uuid
+        position:
+          type: integer
+        sides:
+          type: array
+          items: { $ref: "#/components/schemas/Side" }
+
+    ReviewMark:
+      type: object
+      required: [id, learner_id, card_id, known, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: "review_marks.id — client-generated (ADR-0008)"
+        learner_id:
+          type: string
+          format: uuid
+          description: "review_marks.learner_id"
+        card_id:
+          type: string
+          format: uuid
+          description: "review_marks.card_id"
+        known:
+          type: boolean
+          description: "review_marks.known — true = Learner marked the Card as known (AC-05)"
+        created_at:
+          type: string
+          format: date-time
+          description: "review_marks.created_at — serves as the mark timestamp (append-only)"
+
+    # ── Sharing schemas ───────────────────────────────────────────────────────
+
+    ShareLinkCreate:
+      type: object
+      additionalProperties: false
+      properties: {}
+      description: No additional input; the Set is identified by the path parameter set_id.
+
+    ShareLinkCreated:
+      type: object
+      required: [id, set_id, token, share_url, status, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: "share_links.id — server-generated"
+        set_id:
+          type: string
+          format: uuid
+          description: "share_links.set_id"
+        token:
+          type: string
+          description: "Plain capability token — returned once; never stored. SHA-256 hash stored in share_links.token_hash (ADR-0009)"
+        share_url:
+          type: string
+          format: uri
+          description: "Full share URL embedding the plain token"
+        status:
+          type: string
+          enum: [active]
+          description: "share_links.status — always active on creation"
+        created_at:
+          type: string
+          format: date-time
+
+    ShareLink:
+      type: object
+      required: [id, set_id, status, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: "share_links.id"
+        set_id:
+          type: string
+          format: uuid
+          description: "share_links.set_id"
+        status:
+          type: string
+          enum: [active, revoked]
+          description: "share_links.status"
+        revoked_at:
+          type: ["string", "null"]
+          format: date-time
+          description: "share_links.revoked_at — null if still active"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ShareLinkPage:
+      type: object
+      required: [items, has_next, has_prev]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ShareLink" }
+        has_next: { type: boolean }
+        has_prev: { type: boolean }
+        next_cursor:
+          type: ["string", "null"]
+          format: uuid
+
+    ShareLinkPreview:
+      type: object
+      required: [set_name, card_count]
+      additionalProperties: false
+      properties:
+        set_name:
+          type: string
+          maxLength: 255
+          description: "Derived from sets.name via share_links.set_id FK"
+        card_count:
+          type: integer
+          minimum: 0
+          description: "Count of live (non-tombstoned) Cards in the source Set at preview time"
+
+    AcceptShareRequest:
+      type: object
+      required: [recipient_set_id]
+      additionalProperties: false
+      properties:
+        recipient_set_id:
+          type: string
+          format: uuid
+          description: "Client-generated UUID for the forked Set in the Recipient's library (ADR-0008)"
+
+    AcceptShareResponse:
+      type: object
+      required: [set, cards, sides]
+      additionalProperties: false
+      description: |
+        Full forked data returned so the client can hydrate its local store without a separate
+        sync/pull. Card and Side IDs in the fork are server-generated (server acts as the
+        'offline client' for this online-only operation; no DEFAULT in the DB schema per ADR-0008,
+        but explicit IDs are inserted by the server).
+      properties:
+        set:
+          $ref: "#/components/schemas/Set"
+          description: "Recipient's new Set (id = recipient_set_id from request)"
+        cards:
+          type: array
+          items: { $ref: "#/components/schemas/Card" }
+          description: "Forked Cards with server-generated IDs"
+        sides:
+          type: array
+          items: { $ref: "#/components/schemas/Side" }
+          description: "Forked Sides with server-generated IDs"
