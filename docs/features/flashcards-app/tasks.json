@@ -1,0 +1,235 @@
+{
+  "slug": "flashcards-app",
+  "tasks": [
+    {
+      "id": "T01",
+      "title": "Promote all 9 staged backend DB migrations",
+      "layer": "migration",
+      "deps": [],
+      "acs": ["AC-01", "AC-03", "AC-04", "AC-05", "AC-07", "AC-08", "AC-08b", "AC-09", "AC-11b", "AC-12", "AC-13b", "AC-15"],
+      "dod": "All 9 migrations apply and revert cleanly in CI against a fresh PostgreSQL instance",
+      "files_hint": [
+        "docs/features/flashcards-app/migrations/",
+        "migrations/"
+      ]
+    },
+    {
+      "id": "T02",
+      "title": "Backend accounts domain — Learner entity + token invariants",
+      "layer": "domain",
+      "deps": [],
+      "acs": ["AC-12", "AC-13", "AC-13b"],
+      "dod": "Unit tests for password-hash invariant, token expiry check, and revoked-token rejection all pass",
+      "files_hint": [
+        "backend/accounts/domain/"
+      ]
+    },
+    {
+      "id": "T03",
+      "title": "Backend library domain — Set, Card, Side, ReviewMark entities + blank invariants",
+      "layer": "domain",
+      "deps": [],
+      "acs": ["AC-01", "AC-02", "AC-03", "AC-04", "AC-05", "AC-06b", "AC-14", "AC-15"],
+      "dod": "Unit tests for non-blank-name (AC-04), non-blank-side (AC-02), and single-sided card (AC-06b) all pass",
+      "files_hint": [
+        "backend/library/domain/"
+      ]
+    },
+    {
+      "id": "T04",
+      "title": "Backend sync domain — LWW reconciler, tombstone-wins, conflict-copy creation",
+      "layer": "domain",
+      "deps": [],
+      "acs": ["AC-07", "AC-08b"],
+      "dod": "Unit tests cover all four ReconcileResult branches (Apply, SkipTombstoneWins, ConflictApply, SkipDuplicate); tie-break is deterministic",
+      "files_hint": [
+        "backend/sync/domain/"
+      ]
+    },
+    {
+      "id": "T05",
+      "title": "Backend sharing domain — capability-token generator + copy-on-accept fork + revoke semantics",
+      "layer": "domain",
+      "deps": [],
+      "acs": ["AC-09", "AC-10", "AC-11", "AC-11b"],
+      "dod": "Unit tests: GenerateCapabilityToken produces unique tokens; ShareLink.Revoke returns ErrAlreadyRevoked on second call; ForkSpec assigns distinct UUIDs",
+      "files_hint": [
+        "backend/sharing/domain/"
+      ]
+    },
+    {
+      "id": "T06",
+      "title": "Backend infra — accounts repos (learners + refresh_tokens)",
+      "layer": "infra",
+      "deps": ["T01", "T02"],
+      "acs": ["AC-12", "AC-13b"],
+      "dod": "SQL round-trip tests: Create+FindByEmail returns same learner; token Create+FindByHash+RevokeByHash passes; RevokeAllForLearner is scoped to one learner",
+      "files_hint": [
+        "backend/accounts/infra/"
+      ]
+    },
+    {
+      "id": "T07",
+      "title": "Backend infra — library repos (sets + cards + sides + review_marks)",
+      "layer": "infra",
+      "deps": ["T01", "T03"],
+      "acs": ["AC-01", "AC-03", "AC-05", "AC-08", "AC-14", "AC-15"],
+      "dod": "SQL round-trip tests: Upsert+FindByLearner; Tombstone included in results with non-nil deleted_at; FindByID with wrong learnerID returns ErrSetNotFound; delta respects since checkpoint",
+      "files_hint": [
+        "backend/library/infra/"
+      ]
+    },
+    {
+      "id": "T08",
+      "title": "Backend infra — sync + sharing repos (processed_mutations, conflict_copies, share_links) + deep-copy fork",
+      "layer": "infra",
+      "deps": ["T01", "T04", "T05", "T06", "T07"],
+      "acs": ["AC-07", "AC-08b", "AC-09", "AC-11b"],
+      "dod": "SQL round-trip tests: idempotency-key PK; conflict-copy purge index; share-link UNIQUE token_hash; ForkRepository.Execute inserts correct row count under recipient without touching source",
+      "files_hint": [
+        "backend/sync/infra/",
+        "backend/sharing/infra/"
+      ]
+    },
+    {
+      "id": "T09",
+      "title": "Backend app — accounts use-cases (register, login, refresh, logout, guest-import)",
+      "layer": "app",
+      "deps": ["T06", "T07", "T08"],
+      "acs": ["AC-12", "AC-13", "AC-13b"],
+      "dod": "Integration tests: register→login→refresh→logout round-trip; token invalid after logout; GuestImport merges local sets under new learner account",
+      "files_hint": [
+        "backend/accounts/app/"
+      ]
+    },
+    {
+      "id": "T10",
+      "title": "Backend app — sync/push processor (7 mutation types + LWW + idempotency + tombstone-wins)",
+      "layer": "app",
+      "deps": ["T07", "T08", "T09"],
+      "acs": ["AC-01", "AC-02", "AC-03", "AC-04", "AC-07", "AC-08b", "AC-14", "AC-15"],
+      "dod": "Integration tests: each mutation type applied; LWW conflict copy created; idempotency replay skipped; tombstone wins stale edit; cross-account mutation rejected without existence signal",
+      "files_hint": [
+        "backend/sync/app/"
+      ]
+    },
+    {
+      "id": "T11",
+      "title": "Backend app — sync/pull snapshot + incremental delta use-case",
+      "layer": "app",
+      "deps": ["T07", "T08", "T09"],
+      "acs": ["AC-08", "AC-08b"],
+      "dod": "Integration tests: full snapshot contains all live+tombstone records; incremental delta respects since checkpoint; SyncedAt is monotonically increasing",
+      "files_hint": [
+        "backend/sync/app/"
+      ]
+    },
+    {
+      "id": "T12",
+      "title": "Backend app — sharing use-cases (create-link, revoke-link, preview-token, accept-fork)",
+      "layer": "app",
+      "deps": ["T08", "T09"],
+      "acs": ["AC-09", "AC-10", "AC-11", "AC-11b"],
+      "dod": "Integration tests: create→preview→accept produces independent copy; revoke → 404 on preview; owner source Set deletion does not cascade to recipient copy; AcceptFork is idempotent on repeated idempotency key",
+      "files_hint": [
+        "backend/sharing/app/"
+      ]
+    },
+    {
+      "id": "T13",
+      "title": "Backend ports — HTTP handlers for /auth/*, /sync/push|pull, /sets/{id}/share-links, /share-links/{token}/*",
+      "layer": "ports",
+      "deps": ["T09", "T10", "T11", "T12"],
+      "acs": ["AC-01", "AC-02", "AC-03", "AC-04", "AC-07", "AC-08", "AC-08b", "AC-09", "AC-10", "AC-11", "AC-11b", "AC-12", "AC-13", "AC-13b", "AC-14", "AC-15"],
+      "dod": "HTTP-level tests: correct status codes and error code strings per openapi.yaml; AC-14 existence-hiding on cross-account paths; AC-11b revoked-link returns 404; previewSharedSet works without a bearer token",
+      "files_hint": [
+        "backend/platform/ports/",
+        "backend/accounts/ports/",
+        "backend/sync/ports/",
+        "backend/sharing/ports/"
+      ]
+    },
+    {
+      "id": "T14",
+      "title": "Backend wiring — router, bearer-auth middleware, rate-limiter, structured logging, scheduled cleanup job",
+      "layer": "wiring",
+      "deps": ["T13"],
+      "acs": ["AC-15", "AC-16"],
+      "dod": "Service starts; auth middleware blocks unauthenticated calls; cleanup job removes tombstones past recovery window and expired conflict copies; no content or password fields in log output",
+      "files_hint": [
+        "backend/platform/",
+        "backend/cmd/"
+      ]
+    },
+    {
+      "id": "T15",
+      "title": "Mobile domain — Card/Set/Side/ReviewMark entities + invariants + mutation-queue item model",
+      "layer": "domain",
+      "deps": [],
+      "acs": ["AC-01", "AC-02", "AC-03", "AC-04", "AC-06b"],
+      "dod": "Unit tests: validateName throws SetNameBlankError for blank/whitespace names; validateSides throws AllSidesBlankError for all-blank sides; MutationQueueItem serialises to openapi.yaml Mutation JSON without loss",
+      "files_hint": [
+        "mobile/domain/"
+      ]
+    },
+    {
+      "id": "T16",
+      "title": "Mobile infra — local store schema + repos, API client (auth/sync/sharing), secure token storage",
+      "layer": "infra",
+      "deps": ["T15"],
+      "acs": ["AC-07", "AC-08", "AC-08b", "AC-12", "AC-13"],
+      "dod": "Offline round-trip: SetLocalRepo save+findAll returns set including tombstone; MutationQueueRepo enqueue→dequeue→markSynced cycle passes; SyncAPIClient serialises card.create to exact openapi.yaml JSON; SecureTokenStore survives app restart",
+      "files_hint": [
+        "mobile/infra/"
+      ]
+    },
+    {
+      "id": "T17",
+      "title": "Mobile app — create/edit/delete use-cases, review session, sync-queue dispatcher, conflict notification, guest-import",
+      "layer": "app",
+      "deps": ["T15", "T16"],
+      "acs": ["AC-01", "AC-02", "AC-03", "AC-04", "AC-05", "AC-06", "AC-06b", "AC-07", "AC-08", "AC-08b", "AC-12", "AC-13", "AC-13b", "AC-14", "AC-15"],
+      "dod": "Offline test suite in CI: 100% of create/edit/review use-cases succeed with network stubbed to error; SyncDispatcher drains queue and retries 3 times with backoff; GuestImportUseCase migrates local data to new account",
+      "files_hint": [
+        "mobile/app/"
+      ]
+    },
+    {
+      "id": "T18",
+      "title": "Mobile UI — Library screen, Set detail, Card editor, Review session (flip ≥60fps), empty-Set guard",
+      "layer": "ui",
+      "deps": ["T17"],
+      "acs": ["AC-01", "AC-03", "AC-05", "AC-06", "AC-06b", "AC-12", "AC-13", "AC-16"],
+      "dod": "Flip animation profiled ≥60fps on mid-tier reference device; empty-Set guard shown; flip button absent for single-sided cards; no ad SDK in build dependency tree",
+      "files_hint": [
+        "mobile/ui/library/",
+        "mobile/ui/review/",
+        "mobile/ui/card_editor/"
+      ]
+    },
+    {
+      "id": "T19",
+      "title": "Mobile UI — Auth screens, share-link flow (create/accept/preview), conflict-copy notification + restore action",
+      "layer": "ui",
+      "deps": ["T17"],
+      "acs": ["AC-07", "AC-09", "AC-10", "AC-11b", "AC-13", "AC-13b"],
+      "dod": "Register with Guest data → formerly-local Sets appear in library; accept share flow shows independent copy; revoked/invalid token returns error without existence signal; conflict restore re-queues losing version",
+      "files_hint": [
+        "mobile/ui/auth/",
+        "mobile/ui/sharing/",
+        "mobile/ui/conflicts/"
+      ]
+    },
+    {
+      "id": "T20",
+      "title": "Backend integration tests — sync reconciliation, cross-account authZ, sharing security",
+      "layer": "tests",
+      "deps": ["T14"],
+      "acs": ["AC-07", "AC-08b", "AC-10", "AC-11", "AC-11b", "AC-14"],
+      "dod": "LWW/tombstone/idempotency scenarios pass; tie-break reproducible across 10 runs; AC-14 cross-account denied without existence signal; AC-11b revoked/invalid token → 404 no distinction; AC-10/11 copy independence verified",
+      "files_hint": [
+        "backend/tests/"
+      ]
+    }
+  ]
+}
