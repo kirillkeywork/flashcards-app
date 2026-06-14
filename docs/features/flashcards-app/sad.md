@@ -251,7 +251,7 @@ sequenceDiagram
     Store-->>Sync: ok
     Sync-->>API: reconciled result with any conflict notice
     API-->>Mobile: updated Cards and conflict notice
-    Mobile-->>Learner: shows synced state; notifies if a conflict was resolved
+    Mobile-->>Learner: shows synced state, notifies if a conflict was resolved
 ```
 
 **Flows added by `sequences` — full AC coverage (size XL, depth medium):**
