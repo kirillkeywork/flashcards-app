@@ -28,7 +28,9 @@
       "Bash(npx -y @mermaid-js/mermaid-cli -i docs/features/flashcards-app/sad.md -o /tmp/_seed_check.md)",
       "Bash(echo \"Exit code: $?\")",
       "Bash(npx -y @mermaid-js/mermaid-cli --version)",
-      "Bash(git -C \"/Users/k.kotelenets/Documents/Agentic Eng Workshop\" status)"
+      "Bash(git -C \"/Users/k.kotelenets/Documents/Agentic Eng Workshop\" status)",
+      "Bash(npx --yes @mermaid-js/mermaid-cli --version)",
+      "Bash(find /Users/k.kotelenets/.claude/plugins -name \"ask-style.md\" -o -name \"size-matrix.md\" -o -name \"surfaces.md\" 2>/dev/null | head -20)"
     ]
   }
 }
