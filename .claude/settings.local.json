@@ -12,7 +12,9 @@
       "Bash(cat .size)",
       "Bash(ls adr/)",
       "Bash(git add *)",
-      "Bash(git commit -q -m 'design: flashcards-app sad §11 — risks + accepted debt *)"
+      "Bash(git commit -q -m 'design: flashcards-app sad §11 — risks + accepted debt *)",
+      "Bash(grep -c '```mermaid' sad.md)",
+      "Bash(git commit -q -m 'chore: record mermaid-check permission from design finalization *)"
     ]
   }
 }
