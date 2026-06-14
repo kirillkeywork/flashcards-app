@@ -254,6 +254,317 @@ sequenceDiagram
     Mobile-->>Learner: shows synced state; notifies if a conflict was resolved
 ```
 
+**Flows added by `sequences` — full AC coverage (size XL, depth medium):**
+
+<!-- AC-16 (no ads in study flow) — N/A as a runtime sequence: the absence of advertising is a design-time/build-time constraint (no ad SDK is included in the build); there is no runtime branch a sequenceDiagram can show. -->
+
+### Card creation
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+
+    Note over U,UI: Precondition: Learner is signed in and has a Set open
+    U->>UI: enters text on one or both Sides and confirms save
+    UI->>S: create-card command with set-id and sides text
+    alt all Sides are blank (AC-02)
+        S-->>UI: validation error — at least one Side must have text
+        UI-->>U: shows "a Card needs text on at least one Side"
+    else at least one Side has text (AC-01)
+        S->>D: write Card and Sides, enqueue offline mutation
+        Note over S,D: persists Card and Side entities (informs data-model: cards, sides, mutation-queue tables)
+        D-->>S: acknowledged
+        S-->>UI: card created
+        UI-->>U: Card appears in the Set view
+    end
+    Note over U,UI: Postcondition: Card is in the local store, mutation queued for sync when online
+```
+
+### Set creation
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+
+    Note over U,UI: Precondition: Learner is signed in (Library may be empty or have existing Sets)
+    U->>UI: enters a Set name and confirms creation
+    UI->>S: create-set command with name text
+    alt name is blank or only whitespace (AC-04)
+        S-->>UI: validation error — Set name must not be blank
+        UI-->>U: shows "every Set must have a non-blank name"
+    else name is non-blank (AC-03)
+        S->>D: write Set record, enqueue offline mutation
+        Note over S,D: persists Set entity (informs data-model: sets table, mutation-queue index)
+        D-->>S: acknowledged
+        S-->>UI: set created
+        UI-->>U: new Set appears in Library view with its Cards
+    end
+    Note over U,UI: Postcondition: Set is in the local store, mutation queued for sync when online
+```
+
+### Review session — flip and mark
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+
+    Note over U,UI: Precondition: Learner opens a Set in review mode
+    UI->>S: load review session for set-id
+    S->>D: fetch Cards and Sides for Set
+    D-->>S: card list with side counts
+    alt Set contains no Cards (AC-06)
+        S-->>UI: empty session indicator
+        UI-->>U: shows "this Set has no Cards yet" and offers to add Cards
+    else Set has one or more Cards
+        S-->>UI: card list and session state
+        UI-->>U: shows current Card front Side
+        U->>UI: taps flip control
+        alt current Card is single-sided (AC-06b)
+            UI-->>U: shows the one Side with no flip control present
+        else Card has a back Side (AC-05)
+            UI-->>U: plays flip animation and reveals back Side
+            U->>UI: marks Card as known or not known
+            UI->>S: record mark with card-id and known flag
+            S->>D: write review mark
+            Note over S,D: persists review mark (informs data-model: review_marks or card_progress table)
+            D-->>S: acknowledged
+            S-->>UI: mark saved
+            UI-->>U: advances to next Card or shows session complete
+        end
+    end
+    Note over U,UI: Postcondition: review marks saved locally, no advertising shown at any point (AC-16 — build-time invariant)
+```
+
+### Initial sync on a second device
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+
+    Note over U,UI: Precondition: Learner signs in on a second device with no local data yet
+    U->>UI: enters account credentials and confirms sign-in
+    UI->>S: authenticate with credentials
+    S->>D: verify credentials and fetch learner-id
+    D-->>S: authentication confirmed
+    S-->>UI: access token issued
+    UI->>S: request full library snapshot for learner-id
+    S->>D: fetch all Sets, Cards, and Sides for learner
+    D-->>S: full library data
+    S-->>UI: library snapshot with sets, cards, and sides
+    UI->>UI: write received data to local store
+    Note over UI: persists Sets, Cards, and Sides locally (informs data-model: sets, cards, sides tables with learner_id index)
+    UI-->>U: shows the full Library with all Sets and Cards (AC-08)
+    Note over U,UI: Postcondition: Learner sees all their Sets and Cards on the new device, local store ready for offline use
+```
+
+### Offline delete propagation — tombstone wins
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+
+    Note over UI,S: Trigger: device B reconnects after device A deleted a Card or Set while both were offline
+    UI->>S: push queued delete-mutation with idempotency key
+    S->>S: check idempotency key — skip if already processed
+    S->>D: look up current entity version by id
+    D-->>S: entity is a tombstone (deleted) from device A
+    alt tombstone is newer than the stale mutation from device B (AC-08b)
+        Note over S,D: tombstone persists — delete wins over stale offline edit
+        S-->>UI: reconciled — entity is deleted
+        UI->>UI: remove stale local copy from local store
+    else stale mutation from B is newer (deterministic LWW still applies)
+        S->>D: apply mutation as new version
+        Note over S,D: persists updated entity (informs data-model: version and deleted columns on cards and sets)
+        D-->>S: acknowledged
+        S-->>UI: reconciled — entity updated
+    end
+    Note over UI,S: retry 3 times with exponential backoff on network failure during push
+    Note over UI,S: Postcondition: deleted content does not reappear on device B, all devices converge on the same state (AC-08b)
+```
+
+### Accept shared Set
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+
+    Note over U,UI: Precondition: Recipient opens a share link (capability token in the URL)
+    U->>UI: opens share link
+    UI->>S: validate share token
+    S->>D: look up share token and linked source Set
+    D-->>S: token valid — source Set exists and token is not revoked
+    S-->>UI: preview of shared Set with name and card count
+    U->>UI: confirms acceptance
+    UI->>S: accept-shared-set command with token and recipient learner-id
+    S->>D: fork source Set — deep-copy Sets, Cards, and Sides under recipient learner-id
+    Note over S,D: persists independent copy of Set, Cards, and Sides (informs data-model: sets, cards, sides with owner_learner_id FK and share_links table)
+    D-->>S: recipient copy created with new set-id
+    S-->>UI: accepted — recipient set-id returned
+    UI-->>U: shared Set appears in Recipient Library as an independent copy (AC-09)
+    opt Recipient later edits a Card in their copy (AC-10)
+        U->>UI: edits Card text in the accepted copy
+        UI->>S: update-card command on recipient set-id and card-id
+        S->>D: write update to Recipient's Card only
+        Note over S,D: only Recipient's copy is modified, Owner source Set is not touched (AC-10)
+        D-->>S: acknowledged
+        S-->>UI: card updated
+        UI-->>U: change visible in Recipient copy, Owner Set is unchanged
+    end
+    Note over U,UI: Postcondition: Recipient has an independent copy, Owner source deletion does not cascade to Recipient copy (AC-11 — enforced by copy-on-accept fork above)
+```
+
+### Share link lifecycle — create, reuse, revoke
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+
+    Note over U,UI: Precondition: Owner is viewing one of their Sets and wants to share it
+    U->>UI: requests a share link for the Set
+    UI->>S: create-share-link command with set-id and owner learner-id
+    S->>D: generate unguessable capability token, store token hash linked to set-id
+    Note over S,D: persists share_link record (informs data-model: share_links table with token_hash, set_id, status columns)
+    D-->>S: token stored
+    S-->>UI: share link as capability token URL
+    UI-->>U: link ready to share — reusable by any number of Recipients with no expiry (AC-11b)
+    U->>UI: later revokes the link
+    UI->>S: revoke-share-link command with token and owner learner-id
+    S->>D: update share_link status to revoked
+    Note over S,D: status set to revoked, existing Recipient copies are unaffected (AC-11 — independence enforced at copy-on-accept fork in Accept shared Set flow)
+    D-->>S: acknowledged
+    S-->>UI: link revoked
+    UI-->>U: share link is no longer active
+    opt a Recipient opens the revoked link after revocation (AC-11b — revoked-link branch)
+        UI->>S: validate token from URL
+        S->>D: look up token
+        D-->>S: token found but status is revoked
+        S-->>UI: access refused — no indication whether the Set exists
+        UI-->>U: "link is no longer valid"
+    end
+    Note over U,UI: Postcondition: revoked link is refused without revealing Set existence, Recipients who already accepted retain their independent copies
+```
+
+### Guest local create and blocked sync
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+
+    Note over U,UI: Precondition: Guest is using the app without a registered account
+    U->>UI: creates a Card in a local Set
+    UI->>S: create-card command in local guest session
+    S->>D: write Card and Sides to local store
+    Note over S,D: persists Card locally — no mutation enqueued for sync (Guest data stays on device until registration)
+    D-->>S: acknowledged
+    S-->>UI: card created locally
+    UI-->>U: Card visible in the Set view without requiring an account (AC-12)
+    opt Guest attempts to sync to another device or share a Set (AC-13)
+        U->>UI: triggers sync or share action
+        UI->>S: check authorization for sync or share
+        S-->>UI: action requires a registered account
+        UI-->>U: explains an account is required, offers registration, locally created data remains unchanged on the device
+    end
+    Note over U,UI: Postcondition: Guest can create and review Cards locally without an account, sync and share are blocked until registration and local data is preserved (AC-12, AC-13)
+```
+
+### Guest registration and local data import
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+
+    Note over U,UI: Precondition: Guest has locally created Sets and Cards and chooses to register
+    U->>UI: enters registration details and confirms
+    UI->>S: register-account command with credentials
+    S->>D: create new learner account
+    Note over S,D: persists learner account (informs data-model: learners table)
+    D-->>S: learner-id created
+    S-->>UI: registration confirmed — learner-id and access token issued
+    UI->>S: upload local Sets, Cards, and Sides for import under learner-id
+    S->>D: write all locally-created content under the new learner-id
+    Note over S,D: persists Sets, Cards, Sides owned by new learner (informs data-model: sets, cards, sides tables with learner_id FK)
+    D-->>S: import complete
+    S-->>UI: import confirmed
+    UI->>UI: mark local data as owned by new learner-id, enable sync
+    Note over UI: local store transitions to learner-owned, mutation queue begins syncing
+    UI-->>U: Library shows all formerly local Sets and Cards under the new account (AC-13b)
+    Note over U,UI: Postcondition: no locally-created study material is lost, all content is now synced across the Learner's devices (AC-13b)
+```
+
+### Edit or delete own content
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as <user>
+    participant UI as <ui>
+    participant S as <service>
+    participant D as <data-store>
+
+    Note over U,UI: Precondition: a Learner is signed in and requests to edit or delete a Card or Set by id
+    U->>UI: confirms edit or delete of a Card or Set
+    UI->>S: edit-card or delete-set command with requesting learner-id and entity id
+    S->>D: verify ownership — entity owner-id against requesting learner-id
+    alt requesting learner-id does not match entity owner-id (AC-14)
+        D-->>S: ownership mismatch
+        S-->>UI: access denied — entity does not exist for this learner
+        UI-->>U: no indication that the entity exists (existence hidden)
+    else ownership confirmed (AC-15)
+        D-->>S: ownership confirmed
+        alt edit operation
+            S->>D: apply edit to Card or Set fields, enqueue sync mutation
+            Note over S,D: persists updated entity (informs data-model: cards or sets with updated_at and version columns)
+            D-->>S: acknowledged
+            S-->>UI: entity updated
+            UI-->>U: change appears immediately and syncs across devices
+        else delete operation
+            U->>UI: confirms deletion explicitly
+            UI->>S: confirmed delete command
+            S->>D: write tombstone with deleted flag and incremented version, enqueue sync mutation
+            Note over S,D: persists tombstone (informs data-model: deleted_at, deleted flag, version columns, tombstone retained for recovery window)
+            D-->>S: acknowledged
+            S-->>UI: entity deleted
+            UI-->>U: Set no longer appears in Library, deletion recoverable for a limited window then permanent (AC-15)
+        end
+    end
+    Note over U,UI: Postcondition (AC-15): change persists and syncs across Owner devices, tombstone retained within recovery window then permanently removed
+```
+
 ## 7. Deployment view
 
 The backend modular monolith runs as a **stateless service with ≥2 replicas behind a load balancer**,
