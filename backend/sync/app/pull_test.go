@@ -14,6 +14,7 @@ func newPull(sets *fakeSetStore, cards *fakeCardStore, sides *fakeSideStore) *sy
 	return &syncapp.PullUseCase{
 		Sets: sets, Cards: cards, Sides: sides,
 		ReviewMarks: &fakeReviewMarkStore{},
+		ConflictCopies: &fakeConflictCopyStore{},
 	}
 }
 
@@ -73,6 +74,7 @@ func TestPull_IncrementalDelta_RespectsCheckpoint(t *testing.T) {
 	uc := &syncapp.PullUseCase{
 		Sets: filteredSets, Cards: cards, Sides: sides,
 		ReviewMarks: &fakeReviewMarkStore{},
+		ConflictCopies: &fakeConflictCopyStore{},
 	}
 
 	since := checkpoint

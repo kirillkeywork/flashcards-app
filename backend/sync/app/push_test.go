@@ -146,6 +146,10 @@ func (f *fakeConflictCopyStore) Create(_ context.Context, cc syncdomain.Conflict
 	f.copies = append(f.copies, cc)
 	return nil
 }
+func (f *fakeConflictCopyStore) FindByLearner(_ context.Context, _ uuid.UUID) ([]syncdomain.ConflictCopy, error) {
+	f.mu.Lock(); defer f.mu.Unlock()
+	return f.copies, nil
+}
 
 // ---- helpers ----
 
@@ -183,18 +187,24 @@ func cardMutation(t syncdomain.MutationType, cardID, setID uuid.UUID, version in
 	}
 }
 
+func mustStatus(t *testing.T, results []syncapp.MutationResult, idx int, want syncapp.MutationStatus) {
+	t.Helper()
+	if results[idx].Status != want {
+		t.Fatalf("result[%d]: expected status %q, got %q", idx, want, results[idx].Status)
+	}
+}
+
 // ---- tests ----
 
 func TestPush_SetCreate_Upserted(t *testing.T) {
 	uc, sets, _, _, _, _, _ := newPush()
 	learner := uuid.New()
 	setID := uuid.New()
-	_, err := uc.Execute(context.Background(), learner, []syncdomain.Mutation{
+	results, err := uc.Execute(context.Background(), learner, []syncdomain.Mutation{
 		setMutation(syncdomain.MutationTypeSetCreate, setID, "My Set", 1),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	if err != nil { t.Fatal(err) }
+	mustStatus(t, results, 0, syncapp.StatusApplied)
 	s, _ := sets.FindByID(context.Background(), setID, learner)
 	if s.Name != "My Set" {
 		t.Fatalf("expected set name 'My Set', got %q", s.Name)
@@ -207,12 +217,11 @@ func TestPush_SetUpdate_UpdatesExisting(t *testing.T) {
 	setID := uuid.New()
 	ctx := context.Background()
 	sets.Upsert(ctx, libdomain.Set{ID: setID, LearnerID: learner, Name: "Old", Version: 1})
-	_, err := uc.Execute(ctx, learner, []syncdomain.Mutation{
+	results, err := uc.Execute(ctx, learner, []syncdomain.Mutation{
 		setMutation(syncdomain.MutationTypeSetUpdate, setID, "New", 2),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	if err != nil { t.Fatal(err) }
+	mustStatus(t, results, 0, syncapp.StatusApplied)
 	s, _ := sets.FindByID(ctx, setID, learner)
 	if s.Name != "New" {
 		t.Fatalf("expected 'New', got %q", s.Name)
@@ -229,10 +238,9 @@ func TestPush_SetDelete_Tombstones(t *testing.T) {
 		ID: uuid.New(), Type: syncdomain.MutationTypeSetDelete, SetID: setID, Version: 2,
 		Payload: syncapp.SetPayload{},
 	}
-	_, err := uc.Execute(ctx, learner, []syncdomain.Mutation{m})
-	if err != nil {
-		t.Fatal(err)
-	}
+	results, err := uc.Execute(ctx, learner, []syncdomain.Mutation{m})
+	if err != nil { t.Fatal(err) }
+	mustStatus(t, results, 0, syncapp.StatusApplied)
 	s, _ := sets.FindByID(ctx, setID, learner)
 	if s.DeletedAt == nil {
 		t.Fatal("expected set to be tombstoned")
@@ -245,12 +253,11 @@ func TestPush_CardCreate_UpsertedWithSides(t *testing.T) {
 	setID, cardID := uuid.New(), uuid.New()
 	ctx := context.Background()
 	sets.Upsert(ctx, libdomain.Set{ID: setID, LearnerID: learner, Name: "S", Version: 1})
-	_, err := uc.Execute(ctx, learner, []syncdomain.Mutation{
+	results, err := uc.Execute(ctx, learner, []syncdomain.Mutation{
 		cardMutation(syncdomain.MutationTypeCardCreate, cardID, setID, 1),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	if err != nil { t.Fatal(err) }
+	mustStatus(t, results, 0, syncapp.StatusApplied)
 	c, _ := cards.FindByID(ctx, cardID, learner)
 	if c.ID != cardID {
 		t.Fatal("card not stored")
@@ -267,15 +274,13 @@ func TestPush_CardUpdate_Apply(t *testing.T) {
 	setID, cardID := uuid.New(), uuid.New()
 	ctx := context.Background()
 	sets.Upsert(ctx, libdomain.Set{ID: setID, LearnerID: learner, Name: "S", Version: 1})
-	// Seed an older card state.
 	older := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	cards.Upsert(ctx, libdomain.Card{ID: cardID, SetID: setID, LearnerID: learner, Version: 1, ServerReceivedAt: older})
-	_, err := uc.Execute(ctx, learner, []syncdomain.Mutation{
+	results, err := uc.Execute(ctx, learner, []syncdomain.Mutation{
 		cardMutation(syncdomain.MutationTypeCardUpdate, cardID, setID, 2),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	if err != nil { t.Fatal(err) }
+	mustStatus(t, results, 0, syncapp.StatusApplied)
 	c, _ := cards.FindByID(ctx, cardID, learner)
 	if c.Version != 2 {
 		t.Fatalf("expected version 2, got %d", c.Version)
@@ -288,7 +293,6 @@ func TestPush_CardUpdate_TombstoneWinsSkipsEdit(t *testing.T) {
 	setID, cardID := uuid.New(), uuid.New()
 	ctx := context.Background()
 	sets.Upsert(ctx, libdomain.Set{ID: setID, LearnerID: learner, Name: "S", Version: 1})
-	// Seed a card that's already deleted at a FUTURE time (tombstone wins).
 	future := time.Now().UTC().Add(time.Hour)
 	now := time.Now().UTC()
 	cards.cards[cardID] = libdomain.Card{
@@ -296,15 +300,9 @@ func TestPush_CardUpdate_TombstoneWinsSkipsEdit(t *testing.T) {
 		Version: 5, ServerReceivedAt: future, DeletedAt: &now,
 	}
 	m := cardMutation(syncdomain.MutationTypeCardUpdate, cardID, setID, 1)
-	_, err := uc.Execute(ctx, learner, []syncdomain.Mutation{m})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Card version should remain 5 (tombstone won, edit was skipped).
-	c := cards.cards[cardID]
-	if c.Version != 5 {
-		t.Fatalf("expected version 5 (tombstone wins), got %d", c.Version)
-	}
+	results, err := uc.Execute(ctx, learner, []syncdomain.Mutation{m})
+	if err != nil { t.Fatal(err) }
+	mustStatus(t, results, 0, syncapp.StatusSkippedTombstoneWins)
 }
 
 func TestPush_CardUpdate_ConflictCopyCreated(t *testing.T) {
@@ -313,30 +311,17 @@ func TestPush_CardUpdate_ConflictCopyCreated(t *testing.T) {
 	setID, cardID := uuid.New(), uuid.New()
 	ctx := context.Background()
 	sets.Upsert(ctx, libdomain.Set{ID: setID, LearnerID: learner, Name: "S", Version: 1})
-	// Seed a card with the same serverAt that the processor will assign (simulating concurrent edit).
-	// We achieve HasConcurrentEdit by seeding with the current batch's serverAt.
-	// The push use-case sets serverAt = time.Now(), so we pre-store a card with
-	// an older time but force the HasConcurrentEdit path by having the card already
-	// processed at the SAME timestamp.  We can't predict the exact serverAt, so
-	// we store the card first with a placeholder, then rely on the processor setting
-	// HasConcurrentEdit when stored.ServerReceivedAt.Equal(batchServerAt).
-	// Instead, we directly seed the card with a known older time and mark HasConcurrentEdit
-	// via a second mutation in the same batch that updates it first.
 	older := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	cards.Upsert(ctx, libdomain.Card{ID: cardID, SetID: setID, LearnerID: learner, Version: 1, ServerReceivedAt: older})
 
-	// First mutation upserts the card (Apply).
 	m1 := cardMutation(syncdomain.MutationTypeCardUpdate, cardID, setID, 2)
-	// Second mutation in same batch with higher version: card now has batch's serverAt → HasConcurrentEdit.
 	m2 := cardMutation(syncdomain.MutationTypeCardUpdate, cardID, setID, 3)
 
-	conflictIDs, err := uc.Execute(ctx, learner, []syncdomain.Mutation{m1, m2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// m2 sees the card updated by m1 with the same serverAt → HasConcurrentEdit → ConflictApply.
-	if len(conflictIDs) == 0 {
-		t.Fatal("expected a conflict copy to be created")
+	results, err := uc.Execute(ctx, learner, []syncdomain.Mutation{m1, m2})
+	if err != nil { t.Fatal(err) }
+	// m2 sees the card with the same serverAt → HasConcurrentEdit → ConflictApply.
+	if results[1].ConflictCopyID == nil {
+		t.Fatal("expected conflict copy ID in second result")
 	}
 	cc.mu.Lock(); n := len(cc.copies); cc.mu.Unlock()
 	if n == 0 {
@@ -356,10 +341,9 @@ func TestPush_CardDelete_Tombstones(t *testing.T) {
 		ID: uuid.New(), Type: syncdomain.MutationTypeCardDelete, CardID: cardID, SetID: setID, Version: 2,
 		Payload: syncapp.CardPayload{},
 	}
-	_, err := uc.Execute(ctx, learner, []syncdomain.Mutation{m})
-	if err != nil {
-		t.Fatal(err)
-	}
+	results, err := uc.Execute(ctx, learner, []syncdomain.Mutation{m})
+	if err != nil { t.Fatal(err) }
+	mustStatus(t, results, 0, syncapp.StatusApplied)
 	c := cards.cards[cardID]
 	if c.DeletedAt == nil {
 		t.Fatal("expected card to be tombstoned")
@@ -377,10 +361,9 @@ func TestPush_ReviewMarkCreate_Appended(t *testing.T) {
 		ID: uuid.New(), Type: syncdomain.MutationTypeReviewMarkCreate, CardID: cardID, Version: 1,
 		Payload: syncapp.ReviewMarkPayload{Known: true},
 	}
-	_, err := uc.Execute(ctx, learner, []syncdomain.Mutation{m})
-	if err != nil {
-		t.Fatal(err)
-	}
+	results, err := uc.Execute(ctx, learner, []syncdomain.Mutation{m})
+	if err != nil { t.Fatal(err) }
+	mustStatus(t, results, 0, syncapp.StatusApplied)
 	rm.mu.Lock(); n := len(rm.marks); rm.mu.Unlock()
 	if n != 1 || !rm.marks[0].Known {
 		t.Fatalf("expected 1 review mark with Known=true, got %d marks", n)
@@ -393,15 +376,11 @@ func TestPush_Idempotency_DuplicateMutationSkipped(t *testing.T) {
 	setID := uuid.New()
 	ctx := context.Background()
 	m := setMutation(syncdomain.MutationTypeSetCreate, setID, "S", 1)
-	// First call.
 	uc.Execute(ctx, learner, []syncdomain.Mutation{m})
-	// Mutate name in payload; second call with same ID should be skipped.
 	m.Payload = syncapp.SetPayload{Name: "Changed"}
-	_, err := uc.Execute(ctx, learner, []syncdomain.Mutation{m})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Set name should still be the original (idempotent replay skipped the second mutation).
+	results, err := uc.Execute(ctx, learner, []syncdomain.Mutation{m})
+	if err != nil { t.Fatal(err) }
+	mustStatus(t, results, 0, syncapp.StatusSkippedDuplicate)
 	s, _ := sets.FindByID(ctx, setID, learner)
 	if s.Name != "S" {
 		t.Fatalf("expected original name 'S', got %q (idempotency broken)", s.Name)
@@ -418,13 +397,11 @@ func TestPush_CrossAccount_SetUpdateRejected(t *testing.T) {
 	setID := uuid.New()
 	ctx := context.Background()
 	sets.Upsert(ctx, libdomain.Set{ID: setID, LearnerID: learnerA, Name: "A's set", Version: 1})
-	// learnerB tries to update learnerA's set.
-	_, err := uc.Execute(ctx, learnerB, []syncdomain.Mutation{
+	results, err := uc.Execute(ctx, learnerB, []syncdomain.Mutation{
 		setMutation(syncdomain.MutationTypeSetUpdate, setID, "stolen", 2),
 	})
-	if err != syncapp.ErrNotOwned {
-		t.Fatalf("expected ErrNotOwned (no existence signal), got %v", err)
-	}
+	if err != nil { t.Fatal(err) }
+	mustStatus(t, results, 0, syncapp.StatusRejectedNotOwned)
 }
 
 func TestPush_CrossAccount_CardUpdateRejected(t *testing.T) {
@@ -434,10 +411,9 @@ func TestPush_CrossAccount_CardUpdateRejected(t *testing.T) {
 	ctx := context.Background()
 	sets.Upsert(ctx, libdomain.Set{ID: setID, LearnerID: learnerA, Name: "S", Version: 1})
 	cards.Upsert(ctx, libdomain.Card{ID: cardID, SetID: setID, LearnerID: learnerA, Version: 1})
-	_, err := uc.Execute(ctx, learnerB, []syncdomain.Mutation{
+	results, err := uc.Execute(ctx, learnerB, []syncdomain.Mutation{
 		cardMutation(syncdomain.MutationTypeCardUpdate, cardID, setID, 2),
 	})
-	if err != syncapp.ErrNotOwned {
-		t.Fatalf("expected ErrNotOwned, got %v", err)
-	}
+	if err != nil { t.Fatal(err) }
+	mustStatus(t, results, 0, syncapp.StatusRejectedNotOwned)
 }

@@ -41,4 +41,5 @@ type ProcessedMutationStore interface {
 
 type ConflictCopyStore interface {
 	Create(ctx context.Context, cc syncdomain.ConflictCopy) error
+	FindByLearner(ctx context.Context, learnerID uuid.UUID) ([]syncdomain.ConflictCopy, error)
 }

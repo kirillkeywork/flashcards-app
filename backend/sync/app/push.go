@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	libdomain "github.com/flashcards-app/backend/library/domain"
@@ -21,11 +22,12 @@ type PushUseCase struct {
 	ConflictCopies ConflictCopyStore
 }
 
-// Execute processes each mutation in order. It returns the IDs of any conflict
-// copies created so the client can acknowledge them.
-func (uc *PushUseCase) Execute(ctx context.Context, learnerID uuid.UUID, mutations []syncdomain.Mutation) ([]uuid.UUID, error) {
+// Execute processes each mutation in order and returns a per-mutation result.
+// Only infrastructure errors (DB failures) cause the whole batch to abort.
+// Business-rule rejections (not-owned, validation) are captured per-mutation.
+func (uc *PushUseCase) Execute(ctx context.Context, learnerID uuid.UUID, mutations []syncdomain.Mutation) ([]MutationResult, error) {
 	serverAt := time.Now().UTC()
-	var conflictIDs []uuid.UUID
+	results := make([]MutationResult, len(mutations))
 
 	for i := range mutations {
 		m := &mutations[i]
@@ -37,11 +39,12 @@ func (uc *PushUseCase) Execute(ctx context.Context, learnerID uuid.UUID, mutatio
 		}
 		m.AlreadyProcessed = already
 		if already {
+			results[i] = MutationResult{MutationID: m.ID, Status: StatusSkippedDuplicate}
 			continue
 		}
 
+		var ccID *uuid.UUID
 		var applyErr error
-		var conflictID *uuid.UUID
 
 		switch m.Type {
 		case syncdomain.MutationTypeSetCreate:
@@ -53,7 +56,7 @@ func (uc *PushUseCase) Execute(ctx context.Context, learnerID uuid.UUID, mutatio
 		case syncdomain.MutationTypeCardCreate:
 			applyErr = uc.applyCardCreate(ctx, learnerID, *m)
 		case syncdomain.MutationTypeCardUpdate:
-			conflictID, applyErr = uc.applyCardUpdate(ctx, learnerID, *m)
+			ccID, applyErr = uc.applyCardUpdate(ctx, learnerID, *m)
 		case syncdomain.MutationTypeCardDelete:
 			applyErr = uc.applyCardDelete(ctx, learnerID, *m)
 		case syncdomain.MutationTypeReviewMarkCreate:
@@ -61,21 +64,46 @@ func (uc *PushUseCase) Execute(ctx context.Context, learnerID uuid.UUID, mutatio
 		}
 
 		if applyErr != nil {
-			return nil, applyErr
+			r, isBusinessErr := mapBusinessError(m.ID, applyErr)
+			if isBusinessErr {
+				results[i] = r
+				continue
+			}
+			return nil, applyErr // infrastructure error — abort
 		}
-		if conflictID != nil {
-			conflictIDs = append(conflictIDs, *conflictID)
-		}
+
 		if err := uc.Processed.MarkProcessed(ctx, m.ID, learnerID); err != nil {
 			return nil, err
 		}
+		results[i] = MutationResult{MutationID: m.ID, Status: StatusApplied, ConflictCopyID: ccID}
 	}
 
-	return conflictIDs, nil
+	return results, nil
+}
+
+// mapBusinessError converts known domain/app errors to a MutationResult.
+// Returns (result, true) for known business errors, (zero, false) for infra errors.
+func mapBusinessError(id uuid.UUID, err error) (MutationResult, bool) {
+	if errors.Is(err, ErrNotOwned) {
+		return MutationResult{MutationID: id, Status: StatusRejectedNotOwned}, true
+	}
+	if errors.Is(err, libdomain.ErrSetNameBlank) {
+		return MutationResult{MutationID: id, Status: StatusRejectedValidation, ValidationCode: "set.name_blank"}, true
+	}
+	if errors.Is(err, libdomain.ErrAllSidesBlank) {
+		return MutationResult{MutationID: id, Status: StatusRejectedValidation, ValidationCode: "card.all_sides_blank"}, true
+	}
+	if errors.Is(err, syncdomain.ErrTombstoneWins) {
+		return MutationResult{MutationID: id, Status: StatusSkippedTombstoneWins}, true
+	}
+	return MutationResult{}, false
 }
 
 func (uc *PushUseCase) applySetCreate(ctx context.Context, learnerID uuid.UUID, m syncdomain.Mutation) error {
 	p := m.Payload.(SetPayload)
+	if strings.TrimSpace(p.Name) == "" {
+		return libdomain.ErrSetNameBlank
+	}
 	return uc.Sets.Upsert(ctx, libdomain.Set{
 		ID: m.SetID, LearnerID: learnerID, Name: p.Name,
 		Version: m.Version, ServerReceivedAt: m.ServerReceivedAt,
@@ -90,6 +118,9 @@ func (uc *PushUseCase) applySetUpdate(ctx context.Context, learnerID uuid.UUID, 
 		return err
 	}
 	p := m.Payload.(SetPayload)
+	if strings.TrimSpace(p.Name) == "" {
+		return libdomain.ErrSetNameBlank
+	}
 	return uc.Sets.Upsert(ctx, libdomain.Set{
 		ID: m.SetID, LearnerID: learnerID, Name: p.Name,
 		Version: m.Version, ServerReceivedAt: m.ServerReceivedAt,
@@ -114,13 +145,17 @@ func (uc *PushUseCase) applyCardCreate(ctx context.Context, learnerID uuid.UUID,
 		return err
 	}
 	p := m.Payload.(CardPayload)
+	libSides := toLibSides(m.CardID, p.Sides)
+	if err := libdomain.ValidateSides(libSides); err != nil {
+		return err
+	}
 	if err := uc.Cards.Upsert(ctx, libdomain.Card{
 		ID: m.CardID, SetID: m.SetID, LearnerID: learnerID,
 		Position: p.Position, Version: m.Version, ServerReceivedAt: m.ServerReceivedAt,
 	}); err != nil {
 		return err
 	}
-	return uc.Sides.UpsertBatch(ctx, toLibSides(m.CardID, p.Sides))
+	return uc.Sides.UpsertBatch(ctx, libSides)
 }
 
 func (uc *PushUseCase) applyCardUpdate(ctx context.Context, learnerID uuid.UUID, m syncdomain.Mutation) (*uuid.UUID, error) {
@@ -131,22 +166,29 @@ func (uc *PushUseCase) applyCardUpdate(ctx context.Context, learnerID uuid.UUID,
 		}
 		return nil, err
 	}
+	p := m.Payload.(CardPayload)
+	libSides := toLibSides(m.CardID, p.Sides)
+	if err := libdomain.ValidateSides(libSides); err != nil {
+		return nil, err
+	}
+
 	current := cardStateFrom(existing, m.ServerReceivedAt)
 	result := syncdomain.Reconcile(m, &current)
 
 	switch result.Kind {
-	case syncdomain.ReconcileSkipTombstoneWins, syncdomain.ReconcileSkipDuplicate:
+	case syncdomain.ReconcileSkipTombstoneWins:
+		return nil, syncdomain.ErrTombstoneWins
+	case syncdomain.ReconcileSkipDuplicate:
 		return nil, nil
 	}
 
-	p := m.Payload.(CardPayload)
 	if err := uc.Cards.Upsert(ctx, libdomain.Card{
 		ID: m.CardID, SetID: m.SetID, LearnerID: learnerID,
 		Position: p.Position, Version: m.Version, ServerReceivedAt: m.ServerReceivedAt,
 	}); err != nil {
 		return nil, err
 	}
-	if err := uc.Sides.UpsertBatch(ctx, toLibSides(m.CardID, p.Sides)); err != nil {
+	if err := uc.Sides.UpsertBatch(ctx, libSides); err != nil {
 		return nil, err
 	}
 
@@ -173,7 +215,7 @@ func (uc *PushUseCase) applyCardDelete(ctx context.Context, learnerID uuid.UUID,
 	current := cardStateFrom(existing, m.ServerReceivedAt)
 	result := syncdomain.Reconcile(m, &current)
 	if result.Kind == syncdomain.ReconcileSkipTombstoneWins {
-		return nil
+		return syncdomain.ErrTombstoneWins
 	}
 	return uc.Cards.Tombstone(ctx, m.CardID, learnerID, m.Version, m.ServerReceivedAt)
 }
@@ -192,9 +234,6 @@ func (uc *PushUseCase) applyReviewMark(ctx context.Context, learnerID uuid.UUID,
 }
 
 // cardStateFrom builds a CardState for the reconciler from the current DB card.
-// HasConcurrentEdit is true when the stored server_received_at equals the batch
-// timestamp — meaning a prior mutation in this same push batch (or a simultaneous
-// push from another device) already touched this card.
 func cardStateFrom(c libdomain.Card, serverAt time.Time) syncdomain.CardState {
 	return syncdomain.CardState{
 		ID:                c.ID,
