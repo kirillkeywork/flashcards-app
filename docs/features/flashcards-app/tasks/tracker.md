@@ -24,7 +24,7 @@
 | T17 | Mobile app — create/edit/delete use-cases, review session, sync-queue dispatcher, conflict notification, guest-import | app | Mobile Lead | L | T15, T16 | done |
 | T18 | Mobile UI — Library screen, Set detail, Card editor, Review session (flip ≥60 fps), empty-Set guard | ui | Mobile Lead | M | T17 | done |
 | T19 | Mobile UI — Auth screens, share-link flow, conflict-copy notification + restore action | ui | Mobile Lead | M | T17 | done |
-| T20 | Backend integration tests — sync reconciliation, cross-account authZ, sharing security | tests | Backend Lead | M | T14 | todo |
+| T20 | Backend integration tests — sync reconciliation, cross-account authZ, sharing security | tests | Backend Lead | M | T14 | done |
 
 **Total:** 20 tasks, ~14–16 person-days.
 
