@@ -8,7 +8,6 @@ import (
 	sharingapp "github.com/flashcards-app/backend/sharing/app"
 	libdomain "github.com/flashcards-app/backend/library/domain"
 	shareddomain "github.com/flashcards-app/backend/sharing/domain"
-	shareinfra "github.com/flashcards-app/backend/sharing/infra"
 	"github.com/google/uuid"
 )
 
@@ -53,7 +52,7 @@ func (f *fakeShareLinkStore) FindBySet(_ context.Context, setID, ownerID uuid.UU
 func (f *fakeShareLinkStore) Revoke(_ context.Context, id, ownerID uuid.UUID) error {
 	f.mu.Lock(); defer f.mu.Unlock()
 	l, ok := f.byID[id]
-	if !ok || l.OwnerLearnerID != ownerID { return shareinfra.ErrShareLinkNotFound }
+	if !ok || l.OwnerLearnerID != ownerID { return shareddomain.ErrShareLinkNotFound }
 	if l.Status == "revoked" { return shareddomain.ErrAlreadyRevoked }
 	oldHash := l.TokenHash
 	if err := l.Revoke(); err != nil { return err }

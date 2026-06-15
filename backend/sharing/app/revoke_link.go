@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	shareddomain "github.com/flashcards-app/backend/sharing/domain"
-	shareinfra "github.com/flashcards-app/backend/sharing/infra"
 	"github.com/google/uuid"
 )
 
@@ -18,7 +17,7 @@ func (uc *RevokeShareLinkUseCase) Execute(ctx context.Context, ownerLearnerID, l
 	if errors.Is(err, shareddomain.ErrAlreadyRevoked) {
 		return ErrAlreadyRevoked
 	}
-	if errors.Is(err, shareinfra.ErrShareLinkNotFound) {
+	if errors.Is(err, shareddomain.ErrShareLinkNotFound) {
 		return ErrLinkUnavailable
 	}
 	return err

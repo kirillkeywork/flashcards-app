@@ -10,8 +10,6 @@ import (
 	"github.com/google/uuid"
 )
 
-var ErrShareLinkNotFound = errors.New("share link not found")
-
 type ShareLinkRepository interface {
 	Create(ctx context.Context, link domain.ShareLink) error
 	FindByTokenHash(ctx context.Context, hash string) (domain.ShareLink, error)
@@ -68,7 +66,7 @@ func (r *pgShareLinkRepo) Revoke(ctx context.Context, id, ownerLearnerID uuid.UU
 		`SELECT status FROM share_links WHERE id = $1 AND owner_learner_id = $2`, id, ownerLearnerID,
 	).Scan(&currentStatus)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrShareLinkNotFound
+		return domain.ErrShareLinkNotFound
 	}
 	if currentStatus == "revoked" {
 		return domain.ErrAlreadyRevoked
