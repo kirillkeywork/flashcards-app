@@ -21,8 +21,8 @@
 | T14 | Backend wiring — router, bearer-auth middleware, rate-limiter, structured logging, scheduled cleanup job | wiring | Backend Lead | M | T13 | done |
 | T15 | Mobile domain — Card/Set/Side/ReviewMark entities + invariants + mutation-queue item model | domain | Mobile Lead | S | — | done |
 | T16 | Mobile infra — local store schema + repos, API client (auth/sync/sharing), secure token storage | infra | Mobile Lead | M | T15 | done |
-| T17 | Mobile app — create/edit/delete use-cases, review session, sync-queue dispatcher, conflict notification, guest-import | app | Mobile Lead | L | T15, T16 | in_progress |
-| T18 | Mobile UI — Library screen, Set detail, Card editor, Review session (flip ≥60 fps), empty-Set guard | ui | Mobile Lead | M | T17 | todo |
+| T17 | Mobile app — create/edit/delete use-cases, review session, sync-queue dispatcher, conflict notification, guest-import | app | Mobile Lead | L | T15, T16 | done |
+| T18 | Mobile UI — Library screen, Set detail, Card editor, Review session (flip ≥60 fps), empty-Set guard | ui | Mobile Lead | M | T17 | done |
 | T19 | Mobile UI — Auth screens, share-link flow, conflict-copy notification + restore action | ui | Mobile Lead | M | T17 | todo |
 | T20 | Backend integration tests — sync reconciliation, cross-account authZ, sharing security | tests | Backend Lead | M | T14 | todo |
 
