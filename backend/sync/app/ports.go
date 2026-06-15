@@ -31,6 +31,7 @@ type SideStore interface {
 type ReviewMarkStore interface {
 	Append(ctx context.Context, rm libdomain.ReviewMark) error
 	FindLatestByLearnerCard(ctx context.Context, learnerID, cardID uuid.UUID) (libdomain.ReviewMark, error)
+	FindByLearner(ctx context.Context, learnerID uuid.UUID, since *time.Time) ([]libdomain.ReviewMark, error)
 }
 
 type ProcessedMutationStore interface {

@@ -115,6 +115,9 @@ func (f *fakeReviewMarkStore) Append(_ context.Context, rm libdomain.ReviewMark)
 func (f *fakeReviewMarkStore) FindLatestByLearnerCard(_ context.Context, _, _ uuid.UUID) (libdomain.ReviewMark, error) {
 	return libdomain.ReviewMark{}, nil
 }
+func (f *fakeReviewMarkStore) FindByLearner(_ context.Context, _ uuid.UUID, _ *time.Time) ([]libdomain.ReviewMark, error) {
+	return nil, nil
+}
 
 type fakeProcessed struct {
 	mu   sync.Mutex
