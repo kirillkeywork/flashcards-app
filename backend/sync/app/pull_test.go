@@ -121,6 +121,9 @@ func (s *sinceFilterSetStore) Tombstone(ctx context.Context, id, l uuid.UUID, v 
 func (s *sinceFilterSetStore) FindByID(ctx context.Context, id, l uuid.UUID) (libdomain.Set, error) {
 	return s.inner.FindByID(ctx, id, l)
 }
+func (s *sinceFilterSetStore) FindByIDAnyLearner(ctx context.Context, id uuid.UUID) (libdomain.Set, error) {
+	return s.inner.FindByIDAnyLearner(ctx, id)
+}
 func (s *sinceFilterSetStore) FindByLearner(ctx context.Context, learnerID uuid.UUID, since *time.Time) ([]libdomain.Set, error) {
 	all, err := s.inner.FindByLearner(ctx, learnerID, nil)
 	if err != nil || since == nil {

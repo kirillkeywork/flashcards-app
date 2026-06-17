@@ -38,6 +38,5 @@ type CardState struct {
 	Version          int64
 	ServerReceivedAt time.Time
 	IsDeleted        bool
-	HasConcurrentEdit bool // true when another device edited the same card at the same time
 	Snapshot         ConflictSnapshot
 }

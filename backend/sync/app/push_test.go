@@ -41,6 +41,12 @@ func (f *fakeSetStore) FindByID(_ context.Context, id, learnerID uuid.UUID) (lib
 	if !ok || s.LearnerID != learnerID { return libdomain.Set{}, libdomain.ErrSetNotFound }
 	return s, nil
 }
+func (f *fakeSetStore) FindByIDAnyLearner(_ context.Context, id uuid.UUID) (libdomain.Set, error) {
+	f.mu.Lock(); defer f.mu.Unlock()
+	s, ok := f.sets[id]
+	if !ok { return libdomain.Set{}, libdomain.ErrSetNotFound }
+	return s, nil
+}
 func (f *fakeSetStore) FindByLearner(_ context.Context, learnerID uuid.UUID, _ *time.Time) ([]libdomain.Set, error) {
 	f.mu.Lock(); defer f.mu.Unlock()
 	var out []libdomain.Set
@@ -95,8 +101,26 @@ func newFakeSideStore() *fakeSideStore { return &fakeSideStore{sides: map[uuid.U
 
 func (f *fakeSideStore) UpsertBatch(_ context.Context, sides []libdomain.Side) error {
 	f.mu.Lock(); defer f.mu.Unlock()
-	for _, s := range sides { f.sides[s.ID] = s }
+	for _, s := range sides {
+		// Mirror the real UNIQUE (card_id, position) ON CONFLICT DO UPDATE: a new
+		// edit at the same (card, position) replaces the prior side, it does not
+		// accumulate. Without this the snapshot would contain stale duplicates.
+		for id, existing := range f.sides {
+			if existing.CardID == s.CardID && existing.Position == s.Position {
+				delete(f.sides, id)
+			}
+		}
+		f.sides[s.ID] = s
+	}
 	return nil
+}
+func (f *fakeSideStore) FindByCard(_ context.Context, cardID uuid.UUID) ([]libdomain.Side, error) {
+	f.mu.Lock(); defer f.mu.Unlock()
+	var out []libdomain.Side
+	for _, s := range f.sides {
+		if s.CardID == cardID { out = append(out, s) }
+	}
+	return out, nil
 }
 func (f *fakeSideStore) FindByLearner(_ context.Context, _ uuid.UUID, _ *time.Time) ([]libdomain.Side, error) {
 	return nil, nil
@@ -182,6 +206,19 @@ func cardMutation(t syncdomain.MutationType, cardID, setID uuid.UUID, version in
 			Sides: []syncapp.SidePayload{
 				{ID: uuid.New(), Position: 1, Content: "front"},
 				{ID: uuid.New(), Position: 2, Content: "back"},
+			},
+		},
+	}
+}
+
+func cardUpdateWithContent(cardID, setID uuid.UUID, version int64, front, back string) syncdomain.Mutation {
+	return syncdomain.Mutation{
+		ID: uuid.New(), Type: syncdomain.MutationTypeCardUpdate, CardID: cardID, SetID: setID, Version: version,
+		Payload: syncapp.CardPayload{
+			SetID: setID, Position: 1,
+			Sides: []syncapp.SidePayload{
+				{ID: uuid.New(), Position: 1, Content: front},
+				{ID: uuid.New(), Position: 2, Content: back},
 			},
 		},
 	}
@@ -305,27 +342,82 @@ func TestPush_CardUpdate_TombstoneWinsSkipsEdit(t *testing.T) {
 	mustStatus(t, results, 0, syncapp.StatusSkippedTombstoneWins)
 }
 
-func TestPush_CardUpdate_ConflictCopyCreated(t *testing.T) {
-	uc, sets, cards, _, _, _, cc := newPush()
+// TestPush_CardUpdate_TwoDeviceConflict_PopulatedSnapshot exercises the real
+// AC-07 scenario: two devices edit the same Card offline (both branch from base
+// version 1) then push in separate batches. The later-received push wins; the
+// losing (first-applied) whole-Card version must be preserved as a conflict copy
+// whose snapshot actually contains the losing sides — not an empty shell.
+func TestPush_CardUpdate_TwoDeviceConflict_PopulatedSnapshot(t *testing.T) {
+	uc, sets, cards, sides, _, _, cc := newPush()
+	// Deterministic, strictly-increasing server clock across the two batches.
+	tA := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	tB := tA.Add(5 * time.Second)
+	clock := []time.Time{tA, tB}
+	idx := 0
+	uc.Now = func() time.Time { tt := clock[idx]; idx++; return tt }
+
 	learner := uuid.New()
 	setID, cardID := uuid.New(), uuid.New()
 	ctx := context.Background()
 	sets.Upsert(ctx, libdomain.Set{ID: setID, LearnerID: learner, Name: "S", Version: 1})
-	older := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	cards.Upsert(ctx, libdomain.Card{ID: cardID, SetID: setID, LearnerID: learner, Version: 1, ServerReceivedAt: older})
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	cards.Upsert(ctx, libdomain.Card{ID: cardID, SetID: setID, LearnerID: learner, Position: 1, Version: 1, ServerReceivedAt: base})
+	sides.UpsertBatch(ctx, []libdomain.Side{
+		{ID: uuid.New(), CardID: cardID, Position: 1, Content: "original-front"},
+		{ID: uuid.New(), CardID: cardID, Position: 2, Content: "original-back"},
+	})
 
-	m1 := cardMutation(syncdomain.MutationTypeCardUpdate, cardID, setID, 2)
-	m2 := cardMutation(syncdomain.MutationTypeCardUpdate, cardID, setID, 3)
-
-	results, err := uc.Execute(ctx, learner, []syncdomain.Mutation{m1, m2})
+	// Device A: offline edit, version 2 from base 1 — applied (no conflict yet).
+	rA, err := uc.Execute(ctx, learner, []syncdomain.Mutation{
+		cardUpdateWithContent(cardID, setID, 2, "deviceA-front", "deviceA-back"),
+	})
 	if err != nil { t.Fatal(err) }
-	// m2 sees the card with the same serverAt → HasConcurrentEdit → ConflictApply.
-	if results[1].ConflictCopyID == nil {
-		t.Fatal("expected conflict copy ID in second result")
+	mustStatus(t, rA, 0, syncapp.StatusApplied)
+
+	// Device B: concurrent offline edit, also version 2 from base 1, arrives later → wins + conflict copy.
+	rB, err := uc.Execute(ctx, learner, []syncdomain.Mutation{
+		cardUpdateWithContent(cardID, setID, 2, "deviceB-front", "deviceB-back"),
+	})
+	if err != nil { t.Fatal(err) }
+	mustStatus(t, rB, 0, syncapp.StatusApplied)
+	if rB[0].ConflictCopyID == nil {
+		t.Fatal("expected a conflict copy for the second concurrent device edit (AC-07)")
 	}
-	cc.mu.Lock(); n := len(cc.copies); cc.mu.Unlock()
-	if n == 0 {
-		t.Fatal("expected conflict copy in store")
+
+	cc.mu.Lock(); defer cc.mu.Unlock()
+	if len(cc.copies) != 1 {
+		t.Fatalf("expected exactly 1 conflict copy, got %d", len(cc.copies))
+	}
+	snap := cc.copies[0].Snapshot
+	if len(snap.Sides) == 0 {
+		t.Fatal("conflict copy snapshot has no sides — the losing version was lost (data loss)")
+	}
+	// The snapshot must hold device A's losing content, the side data to recover.
+	var front string
+	for _, s := range snap.Sides {
+		if s.Position == 1 { front = s.Content }
+	}
+	if front != "deviceA-front" {
+		t.Fatalf("conflict snapshot should preserve the losing (device A) side content, got front=%q", front)
+	}
+}
+
+func TestPush_CrossAccount_SetCreateRejected(t *testing.T) {
+	uc, sets, _, _, _, _, _ := newPush()
+	learnerA, learnerB := uuid.New(), uuid.New()
+	setID := uuid.New()
+	ctx := context.Background()
+	// Learner A owns the Set; B forges a set.create with A's id (client-gen UUID).
+	sets.Upsert(ctx, libdomain.Set{ID: setID, LearnerID: learnerA, Name: "A's set", Version: 1})
+	results, err := uc.Execute(ctx, learnerB, []syncdomain.Mutation{
+		setMutation(syncdomain.MutationTypeSetCreate, setID, "hijacked", 2),
+	})
+	if err != nil { t.Fatal(err) }
+	mustStatus(t, results, 0, syncapp.StatusRejectedNotOwned)
+	// A's Set must be untouched.
+	s, _ := sets.FindByID(ctx, setID, learnerA)
+	if s.Name != "A's set" {
+		t.Fatalf("learner B overwrote learner A's Set: name=%q (AC-14 isolation breach)", s.Name)
 	}
 }
 

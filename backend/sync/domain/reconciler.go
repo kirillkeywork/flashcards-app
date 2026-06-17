@@ -17,10 +17,19 @@ type ReconcileResult struct {
 }
 
 // Reconcile implements the LWW rule from ADR-0004:
-//   - primary comparator: server_received_at (latest wins)
+//   - primary comparator: server_received_at (latest received wins)
 //   - secondary tie-break: version (higher wins; deterministic for equal timestamps)
 //   - tombstone-wins: a delete that is newer than an edit always wins (ADR-0010)
 //   - idempotency: AlreadyProcessed flag short-circuits to SkipDuplicate
+//   - conflict: a concurrent edit (incoming built on a base at or behind the
+//     current server version) that wins LWW also yields a recoverable conflict
+//     copy of the losing (current) whole-Card version (AC-07).
+//
+// Concurrency is detected by version divergence, NOT wall-clock equality: in a
+// clean sequential edit the client bases its change on the current version, so
+// incoming.Version == current.Version+1. When two devices edit the same Card
+// offline they both branch from the same base, so the second one to arrive
+// carries a Version that has not advanced past current — that is the conflict.
 func Reconcile(incoming Mutation, current *CardState) ReconcileResult {
 	if incoming.AlreadyProcessed {
 		return ReconcileResult{Kind: ReconcileSkipDuplicate}
@@ -30,7 +39,8 @@ func Reconcile(incoming Mutation, current *CardState) ReconcileResult {
 		return ReconcileResult{Kind: ReconcileSkipTombstoneWins}
 	}
 
-	if current.HasConcurrentEdit && incomingIsNewer(incoming, current) {
+	concurrent := incoming.Version <= current.Version
+	if concurrent && incomingIsNewer(incoming, current) {
 		cc := buildConflictCopy(current)
 		return ReconcileResult{Kind: ReconcileConflictApply, ConflictCopy: &cc}
 	}

@@ -13,6 +13,9 @@ type SetStore interface {
 	Upsert(ctx context.Context, s libdomain.Set) error
 	Tombstone(ctx context.Context, setID, learnerID uuid.UUID, version int64, serverReceivedAt time.Time) error
 	FindByID(ctx context.Context, id, learnerID uuid.UUID) (libdomain.Set, error)
+	// FindByIDAnyLearner looks up a Set by id regardless of owner, so the push
+	// processor can detect a cross-account id collision (AC-14) before upserting.
+	FindByIDAnyLearner(ctx context.Context, id uuid.UUID) (libdomain.Set, error)
 	FindByLearner(ctx context.Context, learnerID uuid.UUID, since *time.Time) ([]libdomain.Set, error)
 }
 
@@ -25,6 +28,9 @@ type CardStore interface {
 
 type SideStore interface {
 	UpsertBatch(ctx context.Context, sides []libdomain.Side) error
+	// FindByCard returns the current sides of a card, used to snapshot the losing
+	// whole-Card version into a conflict copy (AC-07).
+	FindByCard(ctx context.Context, cardID uuid.UUID) ([]libdomain.Side, error)
 	FindByLearner(ctx context.Context, learnerID uuid.UUID, since *time.Time) ([]libdomain.Side, error)
 }
 

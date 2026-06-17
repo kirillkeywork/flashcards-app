@@ -5,6 +5,7 @@ package tests
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/flashcards-app/backend/internal/testdb"
 	libinfra "github.com/flashcards-app/backend/library/infra"
@@ -17,6 +18,8 @@ import (
 type shareScenario struct {
 	ownerID   uuid.UUID
 	setID     uuid.UUID
+	setRepo   libinfra.SetRepository
+	cardRepo  libinfra.CardRepository
 	createUC  *sharingapp.CreateShareLinkUseCase
 	revokeUC  *sharingapp.RevokeShareLinkUseCase
 	previewUC *sharingapp.PreviewShareLinkUseCase
@@ -43,11 +46,13 @@ func newShareScenario(t *testing.T) shareScenario {
 	}
 
 	return shareScenario{
-		ownerID: ownerID,
-		setID:   setID,
+		ownerID:  ownerID,
+		setID:    setID,
+		setRepo:  setRepo,
+		cardRepo: cardRepo,
 		createUC:  &sharingapp.CreateShareLinkUseCase{Links: linkRepo, Sets: setRepo},
 		revokeUC:  &sharingapp.RevokeShareLinkUseCase{Links: linkRepo},
-		previewUC: &sharingapp.PreviewShareLinkUseCase{Links: linkRepo, Cards: cardRepo},
+		previewUC: &sharingapp.PreviewShareLinkUseCase{Links: linkRepo, Sets: setRepo, Cards: cardRepo},
 		acceptUC: &sharingapp.AcceptForkUseCase{
 			Links:       linkRepo,
 			Cards:       cardRepo,
@@ -154,5 +159,47 @@ func TestSharing_AC11_HappyPath_PreviewAndAccept(t *testing.T) {
 	_, err = sc.acceptUC.Execute(ctx, created.PlainToken, uuid.New(), uuid.New(), uuid.New())
 	if err != nil {
 		t.Fatalf("accept: %v", err)
+	}
+}
+
+// TestSharing_AC11_OwnerDeleteSourceLeavesCopiesIntact verifies AC-11: after a
+// Recipient accepts a copy of a shared Set, the Owner deleting the source Set
+// must NOT cascade to the Recipient's independent copy — it stays live.
+func TestSharing_AC11_OwnerDeleteSourceLeavesCopiesIntact(t *testing.T) {
+	sc := newShareScenario(t)
+	ctx := context.Background()
+
+	created, err := sc.createUC.Execute(ctx, sc.ownerID, sc.setID)
+	if err != nil {
+		t.Fatalf("create link: %v", err)
+	}
+
+	recipientID := uuid.New()
+	recipientSetID := uuid.New()
+	if _, err := sc.acceptUC.Execute(ctx, created.PlainToken, recipientID, recipientSetID, uuid.New()); err != nil {
+		t.Fatalf("accept fork: %v", err)
+	}
+
+	// Owner deletes (tombstones) the source Set.
+	if err := sc.setRepo.Tombstone(ctx, sc.setID, sc.ownerID, 2, time.Now().UTC()); err != nil {
+		t.Fatalf("tombstone source: %v", err)
+	}
+
+	// Source is gone for the owner...
+	src, err := sc.setRepo.FindByID(ctx, sc.setID, sc.ownerID)
+	if err != nil {
+		t.Fatalf("source read-back: %v", err)
+	}
+	if src.DeletedAt == nil {
+		t.Fatal("expected the owner's source Set to be tombstoned")
+	}
+
+	// ...but the Recipient's independent copy remains live and usable.
+	recipientCopy, err := sc.setRepo.FindByID(ctx, recipientSetID, recipientID)
+	if err != nil {
+		t.Fatalf("recipient copy read-back: %v (copy must survive the source deletion)", err)
+	}
+	if recipientCopy.DeletedAt != nil {
+		t.Fatal("AC-11 violated: deleting the owner's source cascaded to the recipient's copy")
 	}
 }

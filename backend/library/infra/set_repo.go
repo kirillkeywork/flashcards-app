@@ -15,6 +15,7 @@ type SetRepository interface {
 	Tombstone(ctx context.Context, setID, learnerID uuid.UUID, version int64, serverReceivedAt time.Time) error
 	FindByLearner(ctx context.Context, learnerID uuid.UUID, since *time.Time) ([]domain.Set, error)
 	FindByID(ctx context.Context, id, learnerID uuid.UUID) (domain.Set, error)
+	FindByIDAnyLearner(ctx context.Context, id uuid.UUID) (domain.Set, error)
 }
 
 type pgSetRepo struct{ db *sql.DB }
@@ -65,6 +66,18 @@ func (r *pgSetRepo) FindByLearner(ctx context.Context, learnerID uuid.UUID, sinc
 		sets = append(sets, s)
 	}
 	return sets, rows.Err()
+}
+
+func (r *pgSetRepo) FindByIDAnyLearner(ctx context.Context, id uuid.UUID) (domain.Set, error) {
+	var s domain.Set
+	err := r.db.QueryRowContext(ctx,
+		`SELECT id, learner_id, name, version, server_received_at, deleted_at, created_at, updated_at
+		 FROM sets WHERE id = $1`, id,
+	).Scan(&s.ID, &s.LearnerID, &s.Name, &s.Version, &s.ServerReceivedAt, &s.DeletedAt, &s.CreatedAt, &s.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Set{}, domain.ErrSetNotFound
+	}
+	return s, err
 }
 
 func (r *pgSetRepo) FindByID(ctx context.Context, id, learnerID uuid.UUID) (domain.Set, error) {

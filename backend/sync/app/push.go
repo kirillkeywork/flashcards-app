@@ -20,13 +20,24 @@ type PushUseCase struct {
 	ReviewMarks    ReviewMarkStore
 	Processed      ProcessedMutationStore
 	ConflictCopies ConflictCopyStore
+
+	// Now supplies the server-received timestamp; defaults to time.Now().UTC().
+	// Injectable so conflict-resolution across separate push batches is testable.
+	Now func() time.Time
+}
+
+func (uc *PushUseCase) now() time.Time {
+	if uc.Now != nil {
+		return uc.Now()
+	}
+	return time.Now().UTC()
 }
 
 // Execute processes each mutation in order and returns a per-mutation result.
 // Only infrastructure errors (DB failures) cause the whole batch to abort.
 // Business-rule rejections (not-owned, validation) are captured per-mutation.
 func (uc *PushUseCase) Execute(ctx context.Context, learnerID uuid.UUID, mutations []syncdomain.Mutation) ([]MutationResult, error) {
-	serverAt := time.Now().UTC()
+	serverAt := uc.now()
 	results := make([]MutationResult, len(mutations))
 
 	for i := range mutations {
@@ -100,6 +111,16 @@ func mapBusinessError(id uuid.UUID, err error) (MutationResult, bool) {
 }
 
 func (uc *PushUseCase) applySetCreate(ctx context.Context, learnerID uuid.UUID, m syncdomain.Mutation) error {
+	// A client-generated Set id (ADR-0008) must not collide with another
+	// learner's Set: reject the create as not-owned without revealing existence
+	// (AC-14), so a crafted payload cannot overwrite a victim's Set.
+	if existing, err := uc.Sets.FindByIDAnyLearner(ctx, m.SetID); err == nil {
+		if existing.LearnerID != learnerID {
+			return ErrNotOwned
+		}
+	} else if !errors.Is(err, libdomain.ErrSetNotFound) {
+		return err
+	}
 	p := m.Payload.(SetPayload)
 	if strings.TrimSpace(p.Name) == "" {
 		return libdomain.ErrSetNameBlank
@@ -172,7 +193,10 @@ func (uc *PushUseCase) applyCardUpdate(ctx context.Context, learnerID uuid.UUID,
 		return nil, err
 	}
 
-	current := cardStateFrom(existing, m.ServerReceivedAt)
+	current, err := uc.cardStateFrom(ctx, existing)
+	if err != nil {
+		return nil, err
+	}
 	result := syncdomain.Reconcile(m, &current)
 
 	switch result.Kind {
@@ -212,7 +236,10 @@ func (uc *PushUseCase) applyCardDelete(ctx context.Context, learnerID uuid.UUID,
 		}
 		return err
 	}
-	current := cardStateFrom(existing, m.ServerReceivedAt)
+	current, err := uc.cardStateFrom(ctx, existing)
+	if err != nil {
+		return err
+	}
 	result := syncdomain.Reconcile(m, &current)
 	if result.Kind == syncdomain.ReconcileSkipTombstoneWins {
 		return syncdomain.ErrTombstoneWins
@@ -233,15 +260,30 @@ func (uc *PushUseCase) applyReviewMark(ctx context.Context, learnerID uuid.UUID,
 	})
 }
 
-// cardStateFrom builds a CardState for the reconciler from the current DB card.
-func cardStateFrom(c libdomain.Card, serverAt time.Time) syncdomain.CardState {
-	return syncdomain.CardState{
-		ID:                c.ID,
-		Version:           c.Version,
-		ServerReceivedAt:  c.ServerReceivedAt,
-		IsDeleted:         c.IsDeleted(),
-		HasConcurrentEdit: !c.ServerReceivedAt.IsZero() && c.ServerReceivedAt.Equal(serverAt),
+// cardStateFrom builds a CardState for the reconciler from the current DB card,
+// loading its current sides so a conflict copy snapshots the full losing
+// whole-Card version rather than an empty shell (AC-07).
+func (uc *PushUseCase) cardStateFrom(ctx context.Context, c libdomain.Card) (syncdomain.CardState, error) {
+	sides, err := uc.Sides.FindByCard(ctx, c.ID)
+	if err != nil {
+		return syncdomain.CardState{}, err
 	}
+	snapSides := make([]syncdomain.SideSnapshot, len(sides))
+	for i, s := range sides {
+		snapSides[i] = syncdomain.SideSnapshot{ID: s.ID, Position: s.Position, Content: s.Content}
+	}
+	return syncdomain.CardState{
+		ID:               c.ID,
+		Version:          c.Version,
+		ServerReceivedAt: c.ServerReceivedAt,
+		IsDeleted:        c.IsDeleted(),
+		Snapshot: syncdomain.ConflictSnapshot{
+			ID:       c.ID,
+			SetID:    c.SetID,
+			Position: c.Position,
+			Sides:    snapSides,
+		},
+	}, nil
 }
 
 func toLibSides(cardID uuid.UUID, sp []SidePayload) []libdomain.Side {

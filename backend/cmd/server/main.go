@@ -85,7 +85,7 @@ func main() {
 
 	createLinkUC := &sharingapp.CreateShareLinkUseCase{Links: shareLinkRepo, Sets: setRepo}
 	revokeLinkUC := &sharingapp.RevokeShareLinkUseCase{Links: shareLinkRepo}
-	previewLinkUC := &sharingapp.PreviewShareLinkUseCase{Links: shareLinkRepo, Cards: cardRepo}
+	previewLinkUC := &sharingapp.PreviewShareLinkUseCase{Links: shareLinkRepo, Sets: setRepo, Cards: cardRepo}
 	idempotencyStore := sharinginfra.NewInMemForkIdempotencyStore()
 	acceptForkUC := &sharingapp.AcceptForkUseCase{
 		Links:       shareLinkRepo,
