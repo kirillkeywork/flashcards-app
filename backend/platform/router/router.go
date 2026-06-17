@@ -26,24 +26,32 @@ func New(cfg Config) *http.ServeMux {
 	mux := http.NewServeMux()
 	bearer := middleware.BearerAuth(cfg.Verifier)
 
-	// ---- public auth routes ----
-	mux.HandleFunc("POST /api/v1/auth/register", logged(cfg.Auth.HandleRegister))
-	mux.HandleFunc("POST /api/v1/auth/login", logged(cfg.Auth.HandleLogin))
+	// Rate limiters backing spec §6.1 abuse cases + the contract's 429 responses.
+	// Public auth endpoints are keyed by client IP (no account yet); authenticated
+	// creation endpoints are keyed per account.
+	ipLimiter := middleware.NewRateLimiter(10, 5)    // login/register: 10/min, burst 5 per IP
+	acctLimiter := middleware.NewRateLimiter(60, 20) // creation: 60/min, burst 20 per account
+	limitByIP := middleware.RateLimit(ipLimiter, middleware.KeyByIP)
+	limitByAccount := middleware.RateLimit(acctLimiter, middleware.KeyByAccount)
+
+	// ---- public auth routes (rate-limited by IP) ----
+	mux.HandleFunc("POST /api/v1/auth/register", logged(limitByIP(http.HandlerFunc(cfg.Auth.HandleRegister)).ServeHTTP))
+	mux.HandleFunc("POST /api/v1/auth/login", logged(limitByIP(http.HandlerFunc(cfg.Auth.HandleLogin)).ServeHTTP))
 	mux.HandleFunc("POST /api/v1/auth/refresh", logged(cfg.Auth.HandleRefresh))
 	mux.HandleFunc("POST /api/v1/auth/logout", logged(cfg.Auth.HandleLogout))
 
 	// ---- public share-link preview (AC-12: no auth required) ----
 	mux.HandleFunc("GET /api/v1/share-links/{token}", logged(cfg.Sharing.HandlePreviewShareLink))
 
-	// ---- authenticated sync routes ----
-	mux.HandleFunc("POST /api/v1/sync/push", logged(bearer(http.HandlerFunc(cfg.Sync.HandlePush)).ServeHTTP))
+	// ---- authenticated sync routes (push is rate-limited per account) ----
+	mux.HandleFunc("POST /api/v1/sync/push", logged(bearer(limitByAccount(http.HandlerFunc(cfg.Sync.HandlePush))).ServeHTTP))
 	mux.HandleFunc("GET /api/v1/sync/pull", logged(bearer(http.HandlerFunc(cfg.Sync.HandlePull)).ServeHTTP))
 
-	// ---- authenticated sharing routes ----
-	mux.HandleFunc("POST /api/v1/sets/{set_id}/share-links", logged(bearer(http.HandlerFunc(cfg.Sharing.HandleCreateShareLink)).ServeHTTP))
+	// ---- authenticated sharing routes (create + accept rate-limited per account) ----
+	mux.HandleFunc("POST /api/v1/sets/{set_id}/share-links", logged(bearer(limitByAccount(http.HandlerFunc(cfg.Sharing.HandleCreateShareLink))).ServeHTTP))
 	mux.HandleFunc("GET /api/v1/sets/{set_id}/share-links", logged(bearer(http.HandlerFunc(cfg.Sharing.HandleListShareLinks)).ServeHTTP))
 	mux.HandleFunc("DELETE /api/v1/sets/{set_id}/share-links/{link_id}", logged(bearer(http.HandlerFunc(cfg.Sharing.HandleRevokeShareLink)).ServeHTTP))
-	mux.HandleFunc("POST /api/v1/share-links/{token}/accept", logged(bearer(http.HandlerFunc(cfg.Sharing.HandleAcceptFork)).ServeHTTP))
+	mux.HandleFunc("POST /api/v1/share-links/{token}/accept", logged(bearer(limitByAccount(http.HandlerFunc(cfg.Sharing.HandleAcceptFork))).ServeHTTP))
 
 	return mux
 }
