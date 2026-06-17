@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flashcards_app/app/ports.dart';
 import 'package:flashcards_app/app/sync_dispatcher.dart';
+import 'package:flashcards_app/domain/errors.dart';
 import 'package:flashcards_app/domain/mutation_queue_item.dart';
 import 'package:flashcards_app/domain/set.dart';
 
@@ -126,5 +127,22 @@ void main() {
     await dispatcher.sync();
 
     expect(client.calls, 0);
+  });
+
+  test('SyncDispatcher refuses sync for a Guest and preserves local data (AC-13)', () async {
+    final mut = makeMutation('g1');
+    final queue = FakeMutationQueue([mut]);
+    final client = FakeSyncClient();
+    final syncer = FakeSetSyncer();
+
+    final dispatcher = SyncDispatcher(
+      queue: queue, client: client, syncer: syncer, learnerId: '', isGuest: true,
+    );
+
+    await expectLater(dispatcher.sync(), throwsA(isA<AccountRequiredError>()));
+    // No network call, and the Guest's queued mutation is left intact on-device.
+    expect(client.calls, 0);
+    expect(queue.synced.isEmpty, isTrue);
+    expect(queue.failed.isEmpty, isTrue);
   });
 }

@@ -1,16 +1,20 @@
 import 'package:flutter/material.dart';
 import '../../app/review_session_use_case.dart';
 import '../../domain/card.dart';
-import '../../domain/side.dart';
 
 class ReviewSessionScreen extends StatefulWidget {
   final ReviewSession session;
   final Future<void> Function(String cardId, bool known) onMark;
 
+  /// Invoked from the empty-Set state's "Add Cards" offer (AC-06). Optional so
+  /// the component can be exercised in isolation.
+  final VoidCallback? onAddCards;
+
   const ReviewSessionScreen({
     super.key,
     required this.session,
     required this.onMark,
+    this.onAddCards,
   });
 
   @override
@@ -68,7 +72,31 @@ class _ReviewSessionScreenState extends State<ReviewSessionScreen>
 
   @override
   Widget build(BuildContext context) {
-    if (widget.session.cards.isEmpty || widget.session.isComplete) {
+    // AC-06: an empty Set in review mode must show distinct guidance and an
+    // add-Cards offer — not an empty/broken screen and not the end-of-session
+    // message (which only applies after reviewing at least one Card).
+    if (widget.session.cards.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Review')),
+        body: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Text('This Set has no Cards yet'),
+              const SizedBox(height: 16),
+              if (widget.onAddCards != null)
+                ElevatedButton(
+                  key: const Key('add_cards_button'),
+                  onPressed: widget.onAddCards,
+                  child: const Text('Add Cards'),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (widget.session.isComplete) {
       return Scaffold(
         appBar: AppBar(title: const Text('Review')),
         body: const Center(child: Text('Session complete!')),

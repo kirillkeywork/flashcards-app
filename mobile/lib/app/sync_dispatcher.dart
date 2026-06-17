@@ -1,3 +1,4 @@
+import '../domain/errors.dart';
 import 'ports.dart';
 
 class SyncDispatcher {
@@ -5,6 +6,11 @@ class SyncDispatcher {
   final SyncClient client;
   final SetSyncer syncer;
   final String learnerId;
+
+  /// True when the current session is a Guest (no account). Sync is an
+  /// account-only action; a Guest attempt is refused without touching the
+  /// local queue so on-device data is preserved (AC-13).
+  final bool isGuest;
   final int maxRetries;
   final Duration retryDelay;
 
@@ -13,11 +19,16 @@ class SyncDispatcher {
     required this.client,
     required this.syncer,
     required this.learnerId,
+    this.isGuest = false,
     this.maxRetries = 3,
     this.retryDelay = const Duration(seconds: 2),
   });
 
   Future<void> sync() async {
+    if (isGuest) {
+      // Refuse before dequeuing — the Guest's local mutations stay on-device.
+      throw const AccountRequiredError();
+    }
     final pending = await queue.dequeuePending();
     if (pending.isEmpty) return;
 

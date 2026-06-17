@@ -1,9 +1,6 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
+// Boot smoke test: the app must come up as the real Flashcards product (a guest
+// Library), not the scaffolded counter demo, and a guest must be able to create
+// and open a Set locally (AC-12 path) without an account.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,20 +8,30 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flashcards_app/main.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  testWidgets('app boots into the guest Library, not the counter demo', (tester) async {
+    await tester.pumpWidget(const FlashcardsApp());
+    await tester.pumpAndSettle();
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    // The real product shell, not the Flutter counter scaffold.
+    expect(find.text('My Flashcard Sets'), findsOneWidget);
+    expect(find.textContaining('You have pushed the button'), findsNothing);
+  });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+  testWidgets('a guest can create and open a Set locally (AC-12)', (tester) async {
+    await tester.pumpWidget(const FlashcardsApp());
+    await tester.pumpAndSettle();
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    // Create a Set via the FAB + name dialog.
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('set_name_field')), 'Spanish');
+    await tester.tap(find.byKey(const Key('create_set_confirm')));
+    await tester.pumpAndSettle();
+
+    // The new Set appears in the library and opens to its detail.
+    expect(find.text('Spanish'), findsOneWidget);
+    await tester.tap(find.text('Spanish'));
+    await tester.pumpAndSettle();
+    expect(find.text('Spanish'), findsWidgets); // app bar title on detail
   });
 }
